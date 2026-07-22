@@ -30,7 +30,7 @@ namespace SirRobin.Viewer
                     var mod = GameObject.CreatePrimitive(PrimitiveType.Sphere);
                     mod.name = "module";
                     var col = mod.GetComponent<Collider>();
-                    if (col != null) Object.Destroy(col);
+                    if (col != null) DestroyObject(col);
                     var renderer = mod.GetComponent<MeshRenderer>();
                     renderer.sharedMaterial = mat;
                     _renderers.Add(renderer);
@@ -82,7 +82,15 @@ namespace SirRobin.Viewer
 
         public void Destroy()
         {
-            if (Root != null) Object.Destroy(Root);
+            if (Root != null) DestroyObject(Root);
+        }
+
+        static void DestroyObject(Object target)
+        {
+            if (Application.isPlaying)
+                Object.Destroy(target);
+            else
+                Object.DestroyImmediate(target);
         }
     }
 }

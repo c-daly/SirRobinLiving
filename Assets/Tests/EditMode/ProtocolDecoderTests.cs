@@ -24,7 +24,7 @@ namespace SirRobin.Viewer.Tests
 
             var decoded = ProtocolDecoder.DecodeLine(line);
             Assert.AreEqual(MessageKind.Record, decoded.Kind);
-            Assert.AreEqual(7, decoded.Record.Payload["values"]["server.metric"].Value<int>());
+            Assert.AreEqual(7, decoded.Record.Payload["values"]["server.metric"].ToObject<int>());
             Assert.IsNull(decoded.Record.Payload["invented"]);
         }
 
@@ -196,7 +196,7 @@ namespace SirRobin.Viewer.Tests
                 "\"subjects\":[],\"links\":[],\"payload\":{\"text\":\"a \\\"quote\\\", an 'apostrophe', and // text\"},\"provenance\":{} } \r\n ";
 
             var decoded = ProtocolDecoder.DecodeLine(line);
-            Assert.AreEqual("a \"quote\", an 'apostrophe', and // text", decoded.Record.Payload["text"].Value<string>());
+            Assert.AreEqual("a \"quote\", an 'apostrophe', and // text", decoded.Record.Payload["text"].ToObject<string>());
         }
 
         [Test]
@@ -226,8 +226,8 @@ namespace SirRobin.Viewer.Tests
             var record = ProtocolDecoder.DecodeLine(recordLine);
 
             Assert.AreEqual("population.count", descriptor.Descriptor.Metrics[0].Key);
-            Assert.AreEqual(40.0, descriptor.Descriptor.Configuration["world"]["width_m"].Value<double>());
-            Assert.AreEqual(3.0, record.Record.Payload["values"]["population.count"].Value<double>());
+            Assert.AreEqual(40.0, descriptor.Descriptor.Configuration["world"]["width_m"].ToObject<double>());
+            Assert.AreEqual(3.0, record.Record.Payload["values"]["population.count"].ToObject<double>());
             Assert.AreEqual("3", record.Record.Links[0].Subject.Id);
         }
     }

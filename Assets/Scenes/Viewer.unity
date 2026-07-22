@@ -150,6 +150,8 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::SirRobin.Viewer.RunViewer
   live: 1
   fileName: run3d.json
+  observabilityRecording: 0
+  observabilityFileName: acceptance.srobs.jsonl
   host: 127.0.0.1
   port: 8765
   framesPerSecond: 20

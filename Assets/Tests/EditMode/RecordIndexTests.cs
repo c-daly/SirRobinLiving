@@ -147,8 +147,8 @@ namespace SirRobin.Viewer.Tests
             Assert.AreEqual("7", firstRead.Subjects[0].Id);
             Assert.AreEqual("parent", firstRead.Links[0].Rel);
             Assert.AreEqual("1", firstRead.Links[0].Subject.Id);
-            Assert.AreEqual(4, firstRead.Payload["nested"]["value"].Value<int>());
-            Assert.AreEqual("sim", firstRead.Provenance["source"]["name"].Value<string>());
+            Assert.AreEqual(4, firstRead.Payload["nested"]["value"].ToObject<int>());
+            Assert.AreEqual("sim", firstRead.Provenance["source"]["name"].ToObject<string>());
 
             firstRead.Subjects[0].Id = "output-mutation";
             firstRead.Links[0].Subject.Id = "output-mutation";
@@ -159,7 +159,7 @@ namespace SirRobin.Viewer.Tests
             Assert.IsTrue(index.TryGetRecord("state:1", out var secondRead));
             Assert.AreEqual("7", secondRead.Subjects[0].Id);
             Assert.AreEqual("1", secondRead.Links[0].Subject.Id);
-            Assert.AreEqual(4, secondRead.Payload["nested"]["value"].Value<int>());
+            Assert.AreEqual(4, secondRead.Payload["nested"]["value"].ToObject<int>());
             Assert.AreEqual("parent", index.LinksFrom("state:1")[0].Rel);
             Assert.AreEqual("1", index.LinksTargetingSubject("creature", "1")[0].Link.Subject.Id);
         }

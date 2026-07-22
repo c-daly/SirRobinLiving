@@ -101,7 +101,7 @@ namespace SirRobin.Viewer.Tests
 
             Assert.IsTrue(model.SelectRecord("birth:1"));
             var selected = model.SelectedRecord;
-            Assert.AreEqual("color", selected.Payload["mutation"]["kind"].Value<string>());
+            Assert.AreEqual("color", selected.Payload["mutation"]["kind"].ToObject<string>());
             CollectionAssert.AreEqual(
                 new[] { "parent", "caused-by" },
                 selected.Links.Select(link => link.Rel));
@@ -114,7 +114,7 @@ namespace SirRobin.Viewer.Tests
             var reread = model.SelectedRecord;
             Assert.AreEqual("parent", reread.Links[0].Rel);
             Assert.AreEqual("7", reread.Links[0].Subject.Id);
-            Assert.AreEqual("color", reread.Payload["mutation"]["kind"].Value<string>());
+            Assert.AreEqual("color", reread.Payload["mutation"]["kind"].ToObject<string>());
 
             model.ClearSelection();
             Assert.IsNull(model.SelectedRecord);
@@ -134,7 +134,7 @@ namespace SirRobin.Viewer.Tests
 
             var secondRead = model.RecordCategories.Single();
             Assert.AreEqual("Birth", secondRead.Label);
-            Assert.AreEqual(1, secondRead.Records[0].Payload["count"].Value<int>());
+            Assert.AreEqual(1, secondRead.Records[0].Payload["count"].ToObject<int>());
         }
 
         private static SessionDescriptor Descriptor()

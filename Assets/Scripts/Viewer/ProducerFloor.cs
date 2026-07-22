@@ -25,7 +25,7 @@ namespace SirRobin.Viewer
             go.transform.localScale = new Vector3(widthM / 10f, 1f, heightM / 10f); // Plane is 10x10 XZ
             go.transform.localPosition = new Vector3(0f, -depthM, 0f);              // seabed at the column floor
             var col = go.GetComponent<Collider>();
-            if (col != null) Object.Destroy(col);
+            if (col != null) DestroyObject(col);
 
             _tex = new Texture2D(cols, rows, TextureFormat.RGBA32, false)
             {
@@ -56,6 +56,14 @@ namespace SirRobin.Viewer
                 }
             }
             _tex.Apply(false);
+        }
+
+        static void DestroyObject(Object target)
+        {
+            if (Application.isPlaying)
+                Object.Destroy(target);
+            else
+                Object.DestroyImmediate(target);
         }
     }
 }

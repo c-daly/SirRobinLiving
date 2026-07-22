@@ -47,13 +47,13 @@ namespace SirRobin.Viewer.Tests
             Assert.IsTrue(cache.TryGet("render:1", out var read));
             Assert.AreEqual("7", read.Subjects[0].Id);
             Assert.AreEqual("7", read.Links[0].Subject.Id);
-            Assert.AreEqual(1, read.Payload["large"][0].Value<int>());
-            Assert.AreEqual("sim", read.Provenance["producer"]["name"].Value<string>());
+            Assert.AreEqual(1, read.Payload["large"][0].ToObject<int>());
+            Assert.AreEqual("sim", read.Provenance["producer"]["name"].ToObject<string>());
 
             read.Payload["large"][0] = 0;
             read.Subjects[0].Id = "output-mutation";
             Assert.IsTrue(cache.TryGet("render:1", out var reread));
-            Assert.AreEqual(1, reread.Payload["large"][0].Value<int>());
+            Assert.AreEqual(1, reread.Payload["large"][0].ToObject<int>());
             Assert.AreEqual("7", reread.Subjects[0].Id);
         }
 

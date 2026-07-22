@@ -88,7 +88,7 @@ namespace SirRobin.Viewer.Tests
 
                 var birth = live.Index.RecordsOfType("event.birth").First();
                 Assert.AreEqual("birth:7", birth.RecordId);
-                Assert.IsTrue(birth.Payload["mutated"].Value<bool>());
+                Assert.IsTrue(birth.Payload["mutated"].ToObject<bool>());
                 CollectionAssert.AreEqual(
                     new[] { "parent", "child" },
                     birth.Links.Select(link => link.Rel));
