@@ -35,6 +35,8 @@ Assets/StreamingAssets/stream.jsonl
 Assets/StreamingAssets/stream.jsonl.meta
 Assets/StreamingAssets/*.srobs.jsonl
 Assets/StreamingAssets/*.srobs.jsonl.meta
+!Assets/StreamingAssets/acceptance.srobs.jsonl
+!Assets/StreamingAssets/acceptance.srobs.jsonl.meta
 
 # Local worktrees and workflow scratch
 .worktrees/
