@@ -22,8 +22,8 @@ namespace SirRobin.Viewer.Observability
 
         public void Open(string recordId)
         {
-            if (recordId == null)
-                throw new ArgumentNullException(nameof(recordId));
+            if (string.IsNullOrEmpty(recordId))
+                throw new ArgumentException("Record ID must be non-empty.", nameof(recordId));
             if (position + 1 < branch.Count)
                 branch.RemoveRange(position + 1, branch.Count - position - 1);
             branch.Add(recordId);

@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using NUnit.Framework;
 using SirRobin.Viewer.Observability;
@@ -57,6 +58,15 @@ namespace SirRobin.Viewer.Tests
                 new[] { "population", "birth:2", "creature:9" },
                 history.Breadcrumbs);
             Assert.IsNull(history.Forward());
+        }
+
+        [Test]
+        public void OpenRequiresNonEmptyIdButAllowsWhitespace()
+        {
+            var history = new NavigationHistory();
+            Assert.Throws<ArgumentException>(() => history.Open(""));
+            history.Open(" ");
+            Assert.AreEqual(" ", history.CurrentRecordId);
         }
     }
 }

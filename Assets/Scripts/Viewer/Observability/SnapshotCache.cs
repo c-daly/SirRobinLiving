@@ -33,10 +33,12 @@ namespace SirRobin.Viewer.Observability
         {
             if (record == null)
                 throw new ArgumentNullException(nameof(record));
+            if (string.IsNullOrEmpty(record.RecordId) || record.Sequence <= 0)
+                throw new ArgumentException("Snapshot identity must be non-empty and its sequence positive.", nameof(record));
             if (!IsPayloadBearingSnapshot(record) || records.ContainsKey(record.RecordId))
                 return false;
 
-            records.Add(record.RecordId, record);
+            records.Add(record.RecordId, RecordCopies.CloneRecord(record, true));
             insertionOrder.Enqueue(record.RecordId);
             if (records.Count > maxEntries)
             {
@@ -48,7 +50,13 @@ namespace SirRobin.Viewer.Observability
 
         public bool TryGet(string recordId, out RecordEnvelope record)
         {
-            return records.TryGetValue(recordId, out record);
+            if (records.TryGetValue(recordId, out var stored))
+            {
+                record = RecordCopies.CloneRecord(stored, true);
+                return true;
+            }
+            record = null;
+            return false;
         }
 
         private static bool IsPayloadBearingSnapshot(RecordEnvelope record)

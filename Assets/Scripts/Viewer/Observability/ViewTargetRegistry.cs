@@ -11,11 +11,16 @@ namespace SirRobin.Viewer.Observability
 
         public void Register(SubjectRef subject, GameObject target)
         {
-            if (subject == null)
-                throw new ArgumentNullException(nameof(subject));
+            ValidateSubject(subject);
             if (target == null)
                 throw new ArgumentNullException(nameof(target));
             targets[new SubjectKey(subject.Kind, subject.Id)] = new WeakReference<GameObject>(target);
+        }
+
+        public bool Unregister(SubjectRef subject)
+        {
+            ValidateSubject(subject);
+            return targets.Remove(new SubjectKey(subject.Kind, subject.Id));
         }
 
         public bool TryGet(string kind, string id, out GameObject target)
@@ -28,6 +33,14 @@ namespace SirRobin.Viewer.Observability
             targets.Remove(key);
             target = null;
             return false;
+        }
+
+        private static void ValidateSubject(SubjectRef subject)
+        {
+            if (subject == null)
+                throw new ArgumentNullException(nameof(subject));
+            if (string.IsNullOrEmpty(subject.Kind) || string.IsNullOrEmpty(subject.Id))
+                throw new ArgumentException("Subject kind and ID must be non-empty.", nameof(subject));
         }
 
         private readonly struct SubjectKey : IEquatable<SubjectKey>
