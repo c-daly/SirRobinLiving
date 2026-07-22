@@ -63,6 +63,10 @@ namespace SirRobin.Viewer.Tests
             var cache = new SnapshotCache();
             Assert.Throws<ArgumentException>(() => cache.Add(Record("", 1, "snapshot.render", true)));
             Assert.Throws<ArgumentException>(() => cache.Add(Record("render:1", 0, "snapshot.render", true)));
+            var malformed = Record("render:2", 2, "snapshot.render", true);
+            malformed.Links = new RecordLink[] { null };
+            Assert.Throws<ArgumentException>(() => cache.Add(malformed));
+            Assert.IsFalse(cache.TryGet("render:2", out _));
         }
 
         [Test]

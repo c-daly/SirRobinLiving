@@ -33,8 +33,7 @@ namespace SirRobin.Viewer.Observability
         {
             if (record == null)
                 throw new ArgumentNullException(nameof(record));
-            if (string.IsNullOrEmpty(record.RecordId) || record.Sequence <= 0)
-                throw new ArgumentException("Snapshot identity must be non-empty and its sequence positive.", nameof(record));
+            RecordCopies.ValidateRecord(record, false);
             if (!IsPayloadBearingSnapshot(record) || records.ContainsKey(record.RecordId))
                 return false;
 

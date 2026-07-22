@@ -181,6 +181,22 @@ namespace SirRobin.Viewer.Tests
         }
 
         [Test]
+        public void MalformedLinkIsRejectedWithoutPartiallyMutatingAnyIndex()
+        {
+            var index = new RecordIndex("run");
+            var malformed = Record("bad:1", 3, "event.bad",
+                subjects: new[] { TestProtocolFactory.Subject("creature", "7") });
+            malformed.Links = new RecordLink[] { null };
+
+            Assert.Throws<ArgumentException>(() => index.Add(malformed));
+            Assert.IsFalse(index.TryGetRecord("bad:1", out _));
+            Assert.AreEqual(0, index.RecordsOfType("event.bad").Count);
+            Assert.AreEqual(0, index.RecordsForSubject("creature", "7").Count);
+            Assert.AreEqual(0, index.LinksFrom("bad:1").Count);
+            Assert.AreEqual(0, index.SequenceGaps.Count);
+        }
+
+        [Test]
         public void SnapshotMetadataIsIndexedWithoutItsLargePayload()
         {
             var index = new RecordIndex("run");

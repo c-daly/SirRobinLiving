@@ -74,9 +74,10 @@ namespace SirRobin.Viewer.Observability
         {
             if (record == null)
                 throw new ArgumentNullException(nameof(record));
-            ValidateRecord(record);
+            RecordCopies.ValidateRecord(record, true);
             if (!string.Equals(record.SessionId, sessionId, StringComparison.Ordinal))
                 return AddResult.RejectedSession;
+            var fingerprint = Fingerprint(record);
             var hasId = recordsById.ContainsKey(record.RecordId);
             var hasSequence = recordIdsBySequence.TryGetValue(record.Sequence, out var sequenceRecordId);
             if (hasId || hasSequence)
@@ -84,11 +85,13 @@ namespace SirRobin.Viewer.Observability
                 var exactIdentity = hasId && hasSequence &&
                     string.Equals(sequenceRecordId, record.RecordId, StringComparison.Ordinal);
                 var exactContent = exactIdentity &&
-                    string.Equals(fingerprintsByRecordId[record.RecordId], Fingerprint(record), StringComparison.Ordinal);
+                    string.Equals(fingerprintsByRecordId[record.RecordId], fingerprint, StringComparison.Ordinal);
                 return exactContent ? AddResult.Duplicate : AddResult.Conflict;
             }
             if (record.Sequence <= lastAcceptedSequence)
                 return AddResult.Conflict;
+
+            var indexedRecord = RecordCopies.CloneRecord(record, !IsSnapshot(record.RecordType));
 
             var result = AddResult.Added;
             var expectedSequence = lastAcceptedSequence + 1;
@@ -98,10 +101,9 @@ namespace SirRobin.Viewer.Observability
                 result = AddResult.Gap;
             }
 
-            var indexedRecord = RecordCopies.CloneRecord(record, !IsSnapshot(record.RecordType));
             recordsById.Add(record.RecordId, indexedRecord);
             recordIdsBySequence.Add(record.Sequence, record.RecordId);
-            fingerprintsByRecordId.Add(record.RecordId, Fingerprint(record));
+            fingerprintsByRecordId.Add(record.RecordId, fingerprint);
             AddTo(recordsByType, record.RecordType, indexedRecord);
 
             var subjects = indexedRecord.Subjects;
@@ -218,22 +220,6 @@ namespace SirRobin.Viewer.Observability
             values.Add(value);
         }
 
-        private static void ValidateRecord(RecordEnvelope record)
-        {
-            if (string.IsNullOrEmpty(record.SessionId) || string.IsNullOrEmpty(record.RecordId) ||
-                string.IsNullOrEmpty(record.RecordType))
-                throw new ArgumentException("Record identity fields must be non-empty.", nameof(record));
-            if (record.Sequence <= 0)
-                throw new ArgumentException("Record sequence must be positive.", nameof(record));
-            if (record.Subjects == null || record.Links == null)
-                throw new ArgumentException("Record subject and link arrays must be present.", nameof(record));
-            foreach (var subject in record.Subjects)
-            {
-                if (subject == null || string.IsNullOrEmpty(subject.Kind) || string.IsNullOrEmpty(subject.Id))
-                    throw new ArgumentException("Subject identity fields must be non-empty.", nameof(record));
-            }
-        }
-
         private static string Fingerprint(RecordEnvelope record)
         {
             var json = JObject.FromObject(record).ToString(Formatting.None);
@@ -279,6 +265,42 @@ namespace SirRobin.Viewer.Observability
 
     internal static class RecordCopies
     {
+        internal static void ValidateRecord(RecordEnvelope record, bool requirePayload)
+        {
+            if (record == null)
+                throw new ArgumentNullException(nameof(record));
+            if (string.IsNullOrEmpty(record.SessionId) || string.IsNullOrEmpty(record.RecordId) ||
+                string.IsNullOrEmpty(record.RecordType))
+                throw new ArgumentException("Record identity fields must be non-empty.", nameof(record));
+            if (record.Sequence <= 0 || record.Step < 0)
+                throw new ArgumentException("Record sequence must be positive and step non-negative.", nameof(record));
+            if (record.TimeS.HasValue &&
+                (double.IsNaN(record.TimeS.Value) || double.IsInfinity(record.TimeS.Value) || record.TimeS.Value < 0d))
+                throw new ArgumentException("Record time must be finite and non-negative.", nameof(record));
+            if (record.Subjects == null || record.Links == null)
+                throw new ArgumentException("Record subject and link arrays must be present.", nameof(record));
+            foreach (var subject in record.Subjects)
+                ValidateSubject(subject, nameof(record));
+            foreach (var link in record.Links)
+            {
+                if (link == null || string.IsNullOrEmpty(link.Rel) || link.Label == null)
+                    throw new ArgumentException("Links must be non-null with relationship and label fields.", nameof(record));
+                if (link.RecordId != null && string.IsNullOrEmpty(link.RecordId))
+                    throw new ArgumentException("Link record targets must be non-empty or null.", nameof(record));
+                if (link.Subject != null)
+                    ValidateSubject(link.Subject, nameof(record));
+                if (link.RecordId == null && link.Subject == null)
+                    throw new ArgumentException("Links must have a supplied target.", nameof(record));
+            }
+            if (requirePayload && record.Payload == null)
+                throw new ArgumentException("Record payload must be present.", nameof(record));
+            if (record.Provenance == null)
+                throw new ArgumentException("Record provenance must be present.", nameof(record));
+            if (record.Payload != null)
+                ValidateFiniteJson(record.Payload, nameof(record));
+            ValidateFiniteJson(record.Provenance, nameof(record));
+        }
+
         internal static RecordEnvelope CloneRecord(RecordEnvelope source, bool includePayload)
         {
             var subjects = source.Subjects ?? Array.Empty<SubjectRef>();
@@ -326,6 +348,25 @@ namespace SirRobin.Viewer.Observability
             if (source == null)
                 return null;
             return new SubjectRef { Kind = source.Kind, Id = source.Id, Label = source.Label };
+        }
+
+        private static void ValidateSubject(SubjectRef subject, string parameterName)
+        {
+            if (subject == null || string.IsNullOrEmpty(subject.Kind) ||
+                string.IsNullOrEmpty(subject.Id) || string.IsNullOrEmpty(subject.Label))
+                throw new ArgumentException("Subject fields must be non-empty.", parameterName);
+        }
+
+        private static void ValidateFiniteJson(JToken token, string parameterName)
+        {
+            if (token.Type == JTokenType.Float)
+            {
+                var value = token.Value<double>();
+                if (double.IsNaN(value) || double.IsInfinity(value))
+                    throw new ArgumentException("JSON values must be finite.", parameterName);
+            }
+            foreach (var child in token.Children())
+                ValidateFiniteJson(child, parameterName);
         }
     }
 }
