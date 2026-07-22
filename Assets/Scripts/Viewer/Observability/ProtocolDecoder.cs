@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -43,6 +44,7 @@ namespace SirRobin.Viewer.Observability
         {
             if (string.IsNullOrWhiteSpace(line))
                 throw new ProtocolException("A protocol line must be a non-empty JSON object.");
+            ValidateStrictJsonTokens(line);
 
             try
             {
@@ -243,7 +245,7 @@ namespace SirRobin.Viewer.Observability
         private static string RequireIdentifier(JObject source, string field, string context)
         {
             var value = RequireString(source, field, context);
-            if (string.IsNullOrWhiteSpace(value))
+            if (string.IsNullOrEmpty(value))
                 throw new ProtocolException(context + "." + field + " must be a non-empty string.");
             return value;
         }
@@ -261,9 +263,31 @@ namespace SirRobin.Viewer.Observability
             var token = source[field];
             if (token == null || token.Type == JTokenType.Null)
                 return null;
-            if (token.Type != JTokenType.String || string.IsNullOrWhiteSpace(token.Value<string>()))
+            if (token.Type != JTokenType.String || string.IsNullOrEmpty(token.Value<string>()))
                 throw new ProtocolException(context + "." + field + " must be a non-empty string or null.");
             return token.Value<string>();
+        }
+
+        private static void ValidateStrictJsonTokens(string line)
+        {
+            try
+            {
+                var bytes = Encoding.UTF8.GetBytes(line);
+                var reader = new System.Text.Json.Utf8JsonReader(
+                    bytes,
+                    new System.Text.Json.JsonReaderOptions
+                    {
+                        AllowTrailingCommas = false,
+                        CommentHandling = System.Text.Json.JsonCommentHandling.Disallow
+                    });
+                while (reader.Read())
+                {
+                }
+            }
+            catch (System.Text.Json.JsonException exception)
+            {
+                throw new ProtocolException("Malformed protocol JSON.", exception);
+            }
         }
 
         private static JObject RequireObject(JObject source, string field, string context)

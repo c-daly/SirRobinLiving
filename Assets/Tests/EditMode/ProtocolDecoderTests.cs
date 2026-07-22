@@ -143,5 +143,92 @@ namespace SirRobin.Viewer.Tests
             Assert.Throws<ProtocolException>(() => ProtocolDecoder.DecodeLine(nonFinitePayload));
             Assert.Throws<ProtocolException>(() => ProtocolDecoder.DecodeLine(nonFiniteProvenance));
         }
+
+        [Test]
+        public void DecodeRejectsJsonComments()
+        {
+            const string line = "{\"kind\":\"record\",/* not canonical JSON */\"session_id\":\"run\",\"sequence\":1," +
+                "\"record_id\":\"metric:0\",\"record_type\":\"metric.sample\",\"step\":0,\"time_s\":0," +
+                "\"subjects\":[],\"links\":[],\"payload\":{},\"provenance\":{}}";
+
+            Assert.Throws<ProtocolException>(() => ProtocolDecoder.DecodeLine(line));
+        }
+
+        [Test]
+        public void DecodeRejectsTrailingCommasInsideDynamicPayloads()
+        {
+            const string line = "{\"kind\":\"record\",\"session_id\":\"run\",\"sequence\":1," +
+                "\"record_id\":\"metric:0\",\"record_type\":\"metric.sample\",\"step\":0,\"time_s\":0," +
+                "\"subjects\":[],\"links\":[],\"payload\":{\"values\":[1,2,]},\"provenance\":{}}";
+
+            Assert.Throws<ProtocolException>(() => ProtocolDecoder.DecodeLine(line));
+        }
+
+        [Test]
+        public void DecodeRejectsSingleQuotedJsonStrings()
+        {
+            const string line = "{'kind':'record','session_id':'run','sequence':1," +
+                "'record_id':'metric:0','record_type':'metric.sample','step':0,'time_s':0," +
+                "'subjects':[],'links':[],'payload':{},'provenance':{}}";
+
+            Assert.Throws<ProtocolException>(() => ProtocolDecoder.DecodeLine(line));
+        }
+
+        [Test]
+        public void DecodeRejectsNonDecimalJsonNumbers()
+        {
+            const string hexadecimal = "{\"kind\":\"record\",\"session_id\":\"run\",\"sequence\":1," +
+                "\"record_id\":\"metric:0\",\"record_type\":\"metric.sample\",\"step\":0,\"time_s\":0," +
+                "\"subjects\":[],\"links\":[],\"payload\":{\"value\":0x10},\"provenance\":{}}";
+            const string octalStyle = "{\"kind\":\"record\",\"session_id\":\"run\",\"sequence\":1," +
+                "\"record_id\":\"metric:0\",\"record_type\":\"metric.sample\",\"step\":0,\"time_s\":0," +
+                "\"subjects\":[],\"links\":[],\"payload\":{\"value\":012},\"provenance\":{}}";
+
+            Assert.Throws<ProtocolException>(() => ProtocolDecoder.DecodeLine(hexadecimal));
+            Assert.Throws<ProtocolException>(() => ProtocolDecoder.DecodeLine(octalStyle));
+        }
+
+        [Test]
+        public void DecodeKeepsStandardWhitespaceAndEscapedDynamicStringsValid()
+        {
+            const string line = " \r\n { \"kind\" : \"record\", \"session_id\" : \"run\", \"sequence\" : 1," +
+                "\"record_id\":\"metric:0\",\"record_type\":\"metric.sample\",\"step\":0,\"time_s\":0," +
+                "\"subjects\":[],\"links\":[],\"payload\":{\"text\":\"a \\\"quote\\\", an 'apostrophe', and // text\"},\"provenance\":{} } \r\n ";
+
+            var decoded = ProtocolDecoder.DecodeLine(line);
+            Assert.AreEqual("a \"quote\", an 'apostrophe', and // text", decoded.Record.Payload["text"].Value<string>());
+        }
+
+        [Test]
+        public void DecodeAcceptsWhitespaceOnlyNonEmptyIdentifiers()
+        {
+            const string line = "{\"kind\":\"session\",\"protocol\":\"sirrobin-observability/1\"," +
+                "\"session_id\":\"   \",\"simulation\":\"sim\",\"metrics\":[],\"record_types\":[]," +
+                "\"relationship_types\":[],\"configuration\":{}}";
+
+            var decoded = ProtocolDecoder.DecodeLine(line);
+            Assert.AreEqual("   ", decoded.Descriptor.SessionId);
+        }
+
+        [Test]
+        public void DecodeAcceptsCanonicalPythonEncodedGoldenLines()
+        {
+            const string descriptorLine = "{\"configuration\":{\"world\":{\"depth_m\":10.0,\"height_m\":20.0,\"width_m\":40.0}}," +
+                "\"kind\":\"session\",\"metrics\":[{\"key\":\"population.count\",\"label\":\"Population\",\"unit\":\"creatures\"}]," +
+                "\"protocol\":\"sirrobin-observability/1\",\"record_types\":[{\"key\":\"metric.sample\",\"label\":\"Metric sample\",\"priority\":0}]," +
+                "\"relationship_types\":[{\"key\":\"parent\",\"label\":\"Parent\"}],\"session_id\":\"run-1\",\"simulation\":\"sirrobin-living\"}";
+            const string recordLine = "{\"kind\":\"record\",\"links\":[{\"label\":\"Parent\",\"record_id\":null,\"rel\":\"parent\"," +
+                "\"subject\":{\"id\":\"3\",\"kind\":\"creature\",\"label\":\"creature 3\"}}]," +
+                "\"payload\":{\"values\":{\"population.count\":3.0}},\"provenance\":{},\"record_id\":\"metric:0\"," +
+                "\"record_type\":\"metric.sample\",\"sequence\":1,\"session_id\":\"run-1\",\"step\":0,\"subjects\":[],\"time_s\":0.0}";
+
+            var descriptor = ProtocolDecoder.DecodeLine(descriptorLine);
+            var record = ProtocolDecoder.DecodeLine(recordLine);
+
+            Assert.AreEqual("population.count", descriptor.Descriptor.Metrics[0].Key);
+            Assert.AreEqual(40.0, descriptor.Descriptor.Configuration["world"]["width_m"].Value<double>());
+            Assert.AreEqual(3.0, record.Record.Payload["values"]["population.count"].Value<double>());
+            Assert.AreEqual("3", record.Record.Links[0].Subject.Id);
+        }
     }
 }
