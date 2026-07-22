@@ -1,0 +1,9 @@
+{
+  "name": "SirRobin.Viewer.Tests",
+  "rootNamespace": "SirRobin.Viewer.Tests",
+  "references": ["SirRobin.Viewer", "Unity.Newtonsoft.Json"],
+  "overrideReferences": true,
+  "precompiledReferences": ["Newtonsoft.Json.dll"],
+  "optionalUnityReferences": ["TestAssemblies"],
+  "includePlatforms": ["Editor"]
+}

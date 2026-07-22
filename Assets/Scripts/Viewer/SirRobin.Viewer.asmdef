@@ -1,0 +1,6 @@
+{
+  "name": "SirRobin.Viewer",
+  "rootNamespace": "SirRobin.Viewer",
+  "references": ["Unity.Newtonsoft.Json"],
+  "autoReferenced": true
+}
