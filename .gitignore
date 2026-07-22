@@ -1,0 +1,42 @@
+# Unity generated directories
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+[Mm]emoryCaptures/
+[Rr]ecordings/
+
+# IDE and generated project files
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
+*.slnx
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local live-session artifacts
+Assets/StreamingAssets/stream.jsonl
+Assets/StreamingAssets/stream.jsonl.meta
+Assets/StreamingAssets/*.srobs.jsonl
+Assets/StreamingAssets/*.srobs.jsonl.meta
+
+# Local worktrees and workflow scratch
+.worktrees/
+.superpowers/
+.uv-cache/
