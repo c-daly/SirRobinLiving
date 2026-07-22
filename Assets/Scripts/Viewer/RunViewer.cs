@@ -1,5 +1,9 @@
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using SirRobin.Viewer.Observability;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -22,6 +26,9 @@ namespace SirRobin.Viewer
 
         [Header("Data")]
         public string fileName = "run3d.json";        // static recording
+        [Tooltip("Read an observability JSONL session instead of the legacy run3d recording when live is off.")]
+        public bool observabilityRecording;
+        public string observabilityFileName = "acceptance.srobs.jsonl";
 
         [Header("Live (socket)")]
         [Tooltip("Host/port of the headless Python `serve` socket. WSL2 forwards localhost to Windows.")]
@@ -57,7 +64,17 @@ namespace SirRobin.Viewer
         bool _worldBuilt;
 
         // ---- live socket state ----
-        StreamClient _client;    // background TCP read-client; hands whole lines to the main thread
+        SessionStreamClient _client;
+        ObservabilitySession _observabilitySession;
+        PopulationViewModel _populationModel;
+        readonly ObservabilityOverlay _observabilityOverlay = new ObservabilityOverlay();
+        readonly ObservabilityOverlayContext _observabilityOverlayContext = new ObservabilityOverlayContext();
+        readonly List<string> _observabilityDiagnostics = new List<string>();
+        readonly ViewTargetRegistry _viewTargets = new ViewTargetRegistry();
+        CreatureView _highlightedView;
+        Frame3D _latestLiveFrame;
+        JObject _pendingRecordedRenderPayload;
+        bool _loadingObservabilityRecording;
         bool _streamReady;       // a header has been received + world built -> frames accepted
         bool _streamFollow = true; // follow the newest frame (false = held/scrubbing)
         float _producerMax = 1f;   // running max of producer-grid cells -> live floor normalizer
@@ -76,9 +93,46 @@ namespace SirRobin.Viewer
             if (live)
             {
                 _streamFollow = true;
-                _client = new StreamClient(host, port);
-                _client.Start();        // connects in the background; the header arrives as a line.
-                return;                 // never disable in live mode: we wait for the feed.
+                InitializeObservabilitySession();
+                _client = new SessionStreamClient(host, port);
+                _client.Start();
+                return;
+            }
+
+            if (observabilityRecording)
+            {
+                _streamFollow = true;
+                InitializeObservabilitySession();
+                var path = Path.Combine(Application.streamingAssetsPath, observabilityFileName);
+                if (!File.Exists(path))
+                {
+                    AddObservabilityDiagnostic("Observability recording not found: " + path);
+                    return;
+                }
+                try
+                {
+                    _loadingObservabilityRecording = true;
+                    foreach (var line in SessionFileReader.ReadLines(path))
+                        _observabilitySession.AcceptLine(line);
+                }
+                catch (IOException exception)
+                {
+                    AddObservabilityDiagnostic("Observability recording could not be read: " + exception.Message);
+                }
+                catch (System.Text.DecoderFallbackException exception)
+                {
+                    AddObservabilityDiagnostic("Observability recording is not valid UTF-8: " + exception.Message);
+                }
+                finally
+                {
+                    _loadingObservabilityRecording = false;
+                }
+                if (_pendingRecordedRenderPayload != null)
+                {
+                    ApplyRenderSnapshot(_pendingRecordedRenderPayload);
+                    _pendingRecordedRenderPayload = null;
+                }
+                return;
             }
 
             _run = RunLoader.LoadFromStreamingAssets(fileName);
@@ -92,16 +146,61 @@ namespace SirRobin.Viewer
             ShowFrame(0);
         }
 
-        // Establish (or re-establish) the world from a received header line. A header arriving after
-        // frames already flowed means the server restarted / we reconnected: drop the old views +
-        // frames but keep the built world (world dimensions are stable across a reconnect).
-        void EstablishFromHeader(string headerLine)
+        void InitializeObservabilitySession()
         {
-            var header = RunLoader.ParseHeader(headerLine);
-            if (header == null) return;
-            bool reconnect = _streamReady;
+            _observabilitySession = new ObservabilitySession();
+            _observabilitySession.DescriptorAccepted += ApplyDescriptor;
+            _observabilitySession.RenderSnapshotAccepted += OnRenderSnapshotAccepted;
+            _observabilitySession.DiagnosticRaised += AddObservabilityDiagnostic;
+            _observabilityOverlayContext.SubjectSelected = FocusSubject;
+            _observabilityOverlayContext.ReturnToLive = ReturnToLive;
+        }
 
-            _run = header;                                 // header scalars + empty Frames list
+        bool UsesObservability => live || observabilityRecording;
+
+        void OnRenderSnapshotAccepted(RecordEnvelope record)
+        {
+            if (_loadingObservabilityRecording)
+            {
+                _pendingRecordedRenderPayload = record.Payload == null
+                    ? null
+                    : (JObject)record.Payload.DeepClone();
+                return;
+            }
+            ApplyRenderSnapshot(record.Payload);
+        }
+
+        public void ApplyDescriptor(SessionDescriptor descriptor)
+        {
+            var world = descriptor?.Configuration?["world"] as JObject;
+            if (descriptor != null)
+            {
+                var index = _observabilitySession?.Index ?? new RecordIndex(descriptor.SessionId);
+                _populationModel = new PopulationViewModel(descriptor, index);
+            }
+            if (!TryReadPositiveFloat(world, "width_m", out var width) ||
+                !TryReadPositiveFloat(world, "height_m", out var height) ||
+                !TryReadPositiveFloat(world, "depth_m", out var depth) ||
+                !TryReadPositiveInt(world, "grid_cols", out var columns) ||
+                !TryReadPositiveInt(world, "grid_rows", out var rows) ||
+                !TryReadPositiveInt(world, "grid_layers", out var layers))
+            {
+                _streamReady = false;
+                AddObservabilityDiagnostic("No render world was supplied by the session descriptor.");
+                return;
+            }
+
+            _run = new Run3D
+            {
+                Format = ProtocolDecoder.Protocol,
+                WidthM = width,
+                HeightM = height,
+                DepthM = depth,
+                GridCols = columns,
+                GridRows = rows,
+                GridLayers = layers,
+                Frames = new List<Frame3D>()
+            };
             _halfW = _run.WidthM * 0.5f;
             _halfH = _run.HeightM * 0.5f;
             if (!_worldBuilt)
@@ -110,16 +209,36 @@ namespace SirRobin.Viewer
                 BuildEnvironment();
                 _worldBuilt = true;
             }
-            if (reconnect)
-            {
-                foreach (var v in _views.Values) v.Destroy();
-                _views.Clear();
-            }
             _birthsCum = 0; _deathsCum = 0; _shownFrame = -1; _playhead = 0f;
             _popSeries.Clear(); _foodSeries.Clear();
+            _latestLiveFrame = null;
             _producerMax = 1f;
             _streamFollow = true;
             _streamReady = true;
+        }
+
+        public void ApplyRenderSnapshot(JObject payload)
+        {
+            if (!_streamReady || payload == null)
+                return;
+            Frame3D frame;
+            try
+            {
+                frame = payload.ToObject<Frame3D>();
+            }
+            catch (JsonException exception)
+            {
+                AddObservabilityDiagnostic("Render snapshot schema mismatch: " + exception.Message);
+                return;
+            }
+            if (frame?.Creatures == null || frame.ProducerGrid == null)
+            {
+                AddObservabilityDiagnostic("Render snapshot omitted required scene data.");
+                return;
+            }
+            _latestLiveFrame = frame;
+            if (_streamFollow)
+                ShowFrame(frame);
         }
 
         void BuildWorld()
@@ -294,9 +413,10 @@ namespace SirRobin.Viewer
             if (autoOrbit && !_dragging && _cam != null)
                 _cam.yaw += orbitDegPerSec * Time.deltaTime;
 
-            if (live)
+            if (UsesObservability)
             {
-                DrainStream();
+                if (live)
+                    DrainObservability();
                 return;
             }
 
@@ -316,37 +436,19 @@ namespace SirRobin.Viewer
             if (idx != _shownFrame) ShowFrame(idx);
         }
 
-        // Drain every whole line the background socket client has received since last frame. The first
-        // line of each connection is the "sirrobin-run3d/2" header (rebuilds the world); every other
-        // line is one frame. A fresh header mid-session = the server was restarted -> re-establish.
-        void DrainStream()
+        void DrainObservability()
         {
             if (_client == null) return;
-            long appended = 0;
-            while (_client.TryDequeue(out string line))
-            {
-                if (line.IndexOf("sirrobin-run3d", System.StringComparison.Ordinal) >= 0)
-                {
-                    EstablishFromHeader(line);   // (re)connection header
-                    continue;
-                }
-                if (!_streamReady) continue;     // ignore frames until a header set the world up
-                var frame = RunLoader.ParseFrame(line);
-                if (frame == null) continue;
-                _run.Frames.Add(frame);
-                _birthsCum += frame.Births;   // live cumulative = running total over the feed
-                _deathsCum += frame.Deaths;
-                RecordSeries(frame);
-                appended++;
-            }
-            if (appended > 0 && _streamFollow)
-                ShowFrame(_run.Frames.Count - 1);   // follow the tail
+            _client.DrainInto(_observabilitySession);
+            while (_client.TryDequeueDiagnostic(out var diagnostic))
+                AddObservabilityDiagnostic(diagnostic);
         }
 
         void OnDisable()
         {
             _client?.Stop();
             _client = null;
+            _observabilitySession = null;
         }
 
         void RecordSeries(Frame3D f)
@@ -369,12 +471,28 @@ namespace SirRobin.Viewer
         {
             if (_run == null || _run.Frames == null || idx < 0 || idx >= _run.Frames.Count) return;
             var frame = _run.Frames[idx];
-            // Recording mode owns cumulative births/deaths via frame advance; live owns it in the tailer.
-            if (!live && idx > _shownFrame) { _birthsCum += frame.Births; _deathsCum += frame.Deaths; }
+            if (idx > _shownFrame)
+            {
+                _birthsCum += frame.Births;
+                _deathsCum += frame.Deaths;
+                RecordSeries(frame);
+            }
             _shownFrame = idx;
+            ShowFrame(frame);
+        }
 
+        void ShowFrame(Frame3D frame)
+        {
+            if (frame == null)
+                return;
+
+            if (UsesObservability && frame.ProducerGrid != null)
+                foreach (var row in frame.ProducerGrid)
+                    if (row != null)
+                        foreach (var value in row)
+                            if (value > _producerMax) _producerMax = value;
             if (_floor != null)
-                _floor.Update(live ? NormalizeGrid(frame.ProducerGrid, _producerMax) : frame.ProducerGrid);
+                _floor.Update(UsesObservability ? NormalizeGrid(frame.ProducerGrid, _producerMax) : frame.ProducerGrid);
 
             var present = new HashSet<int>();
             if (frame.Creatures != null)
@@ -383,13 +501,51 @@ namespace SirRobin.Viewer
                 {
                     present.Add(c.Id);
                     if (_views.TryGetValue(c.Id, out var view)) view.Apply(c);
-                    else _views[c.Id] = new CreatureView(c, _creatureRoot, _halfW, _halfH,
-                                                         creatureScale, MaterialForCreature(c));
+                    else
+                    {
+                        view = new CreatureView(c, _creatureRoot, _halfW, _halfH,
+                                                creatureScale, MaterialForCreature(c));
+                        _views[c.Id] = view;
+                        _viewTargets.Register(
+                            new SubjectRef
+                            {
+                                Kind = "creature",
+                                Id = c.Id.ToString(CultureInfo.InvariantCulture),
+                                Label = "Creature " + c.Id.ToString(CultureInfo.InvariantCulture)
+                            },
+                            view.Root);
+                    }
                 }
             }
             _removeBuffer.Clear();
             foreach (var kv in _views) if (!present.Contains(kv.Key)) _removeBuffer.Add(kv.Key);
-            foreach (var id in _removeBuffer) { _views[id].Destroy(); _views.Remove(id); }
+            foreach (var id in _removeBuffer)
+            {
+                var idText = id.ToString(CultureInfo.InvariantCulture);
+                if (_highlightedView == _views[id])
+                    _highlightedView = null;
+                _viewTargets.Unregister(new SubjectRef { Kind = "creature", Id = idText, Label = idText });
+                _views[id].Destroy();
+                _views.Remove(id);
+            }
+        }
+
+        public void FocusSubject(SubjectRef subject)
+        {
+            if (subject == null || !_viewTargets.TryGet(subject.Kind, subject.Id, out var target))
+                return;
+            _highlightedView?.SetHighlighted(false);
+            _highlightedView = null;
+            foreach (var view in _views.Values)
+            {
+                if (view.Root != target)
+                    continue;
+                _highlightedView = view;
+                view.SetHighlighted(true);
+                break;
+            }
+            if (_cam != null)
+                _cam.target = target.transform.position;
         }
 
         // ---------------- HUD ----------------
@@ -398,10 +554,30 @@ namespace SirRobin.Viewer
         {
             EnsureStyles();
 
+            if (UsesObservability)
+            {
+                _observabilityOverlayContext.ConnectionLabel = observabilityRecording
+                    ? "recording"
+                    : (_client != null && _client.Connected ? "live" : "reconnecting");
+                _observabilityOverlayContext.WaitingCommand = live && _observabilitySession?.Descriptor == null
+                    ? "uv run python -m sirrobin.cli serve --fps 8"
+                    : null;
+                _observabilityOverlayContext.Descriptor = _observabilitySession?.Descriptor;
+                _observabilityOverlayContext.Index = _observabilitySession?.Index;
+                _observabilityOverlayContext.Model = _populationModel;
+                _observabilityOverlayContext.Snapshots = _observabilitySession?.Snapshots;
+                _observabilityOverlayContext.Diagnostics = _observabilityDiagnostics;
+                _observabilityOverlay.Draw(_observabilityOverlayContext);
+                if (_observabilityOverlay.State == ObservabilityOverlayState.Explore)
+                    return;
+                HandleCameraEvents();
+                return;
+            }
+
             if (_run == null)
             {
                 string msg = live
-                    ? "Waiting for live feed...  run:  uv run python -m sirrobin.cli stream --fps 8"
+                    ? "Waiting for live feed...  run:  uv run python -m sirrobin.cli serve --fps 8"
                     : "run3d.json failed to load - place it in Assets/StreamingAssets.";
                 GUI.Box(new Rect(8, 8, 780, 34), "");
                 GUI.Label(new Rect(16, 13, 770, 24), msg, _hud);
@@ -410,10 +586,12 @@ namespace SirRobin.Viewer
 
             HandleCameraEvents();
 
-            int count = _run.Frames != null ? _run.Frames.Count : 0;
+            int count = live ? (_latestLiveFrame == null ? 0 : 1) : (_run.Frames != null ? _run.Frames.Count : 0);
             bool haveFrame = count > 0;
-            if (_shownFrame >= count) _shownFrame = count - 1;
-            Frame3D cur = haveFrame ? _run.Frames[Mathf.Clamp(_shownFrame, 0, count - 1)] : null;
+            if (!live && _shownFrame >= count) _shownFrame = count - 1;
+            Frame3D cur = live
+                ? _latestLiveFrame
+                : (haveFrame ? _run.Frames[Mathf.Clamp(_shownFrame, 0, count - 1)] : null);
 
             int pop = (cur != null && cur.Creatures != null) ? cur.Creatures.Count : 0;
             float food = 0f;
@@ -463,7 +641,9 @@ namespace SirRobin.Viewer
                 float y = py + 44f, lh = 22f, lx = px + 12f, lw = pw - 22f;
                 GUI.Label(new Rect(lx, y, lw, lh), "LIFE", _sec); y += lh;
                 GUI.Label(new Rect(lx, y, lw, lh), $"pop {pop}    breeders {breeders}    lineages {lineages.Count}", _hud); y += lh;
-                GUI.Label(new Rect(lx, y, lw, lh), $"births {_birthsCum}    deaths {_deathsCum}", _hud); y += lh;
+                int shownBirths = live && cur != null ? cur.Births : _birthsCum;
+                int shownDeaths = live && cur != null ? cur.Deaths : _deathsCum;
+                GUI.Label(new Rect(lx, y, lw, lh), $"births {shownBirths}    deaths {shownDeaths}", _hud); y += lh;
                 GUI.Label(new Rect(lx, y, lw, lh), $"age  mean {ageMeanYr:0.00} yr   oldest {ageMaxYr:0.00} yr", _hud); y += lh + 6f;
                 GUI.Label(new Rect(lx, y, lw, lh), "GENETICS (segments per body)", _sec); y += lh;
                 GUI.Label(new Rect(lx, y, lw, lh), $"1:{seg1}  2:{seg2}  3:{seg3}  4+:{seg4}   mass {(pop > 0 ? massSum / pop * 1000f : 0f):0.0} g", _hud); y += lh + 6f;
@@ -483,17 +663,20 @@ namespace SirRobin.Viewer
             float scrubY = Screen.height - 62f;
             float graphH = 88f;
             float graphY = scrubY - 8f - graphH;
-            var panel = new Rect(12, graphY, Screen.width - 24, graphH);
-            DrawRect(panel, new Color(0f, 0f, 0f, 0.55f));
-            float pad = 6f;
-            float laneH = (panel.height - pad * 3f) / 2f;
-            var foodLane = new Rect(panel.x + pad, panel.y + pad, panel.width - pad * 2f, laneH);
-            var popLane = new Rect(panel.x + pad, panel.y + pad * 2f + laneH, panel.width - pad * 2f, laneH);
-            DrawSparkbars(foodLane, _foodSeries, new Color(0.35f, 0.85f, 0.45f), "food");
-            DrawSparkbars(popLane, _popSeries, new Color(0.30f, 0.80f, 1.0f), "pop");
+            if (!live)
+            {
+                var panel = new Rect(12, graphY, Screen.width - 24, graphH);
+                DrawRect(panel, new Color(0f, 0f, 0f, 0.55f));
+                float pad = 6f;
+                float laneH = (panel.height - pad * 3f) / 2f;
+                var foodLane = new Rect(panel.x + pad, panel.y + pad, panel.width - pad * 2f, laneH);
+                var popLane = new Rect(panel.x + pad, panel.y + pad * 2f + laneH, panel.width - pad * 2f, laneH);
+                DrawSparkbars(foodLane, _foodSeries, new Color(0.35f, 0.85f, 0.45f), "food");
+                DrawSparkbars(popLane, _popSeries, new Color(0.30f, 0.80f, 1.0f), "pop");
+            }
 
             // ---- scrub slider ----
-            if (haveFrame)
+            if (haveFrame && !live)
             {
                 float nv = GUI.HorizontalSlider(new Rect(12, scrubY, Screen.width - 24, 16),
                                                 _shownFrame, 0, Mathf.Max(0, count - 1));
@@ -513,7 +696,7 @@ namespace SirRobin.Viewer
             if (live)
             {
                 if (GUI.Button(new Rect(206, ctrlY, 78, 30), "Live"))
-                { _streamFollow = true; if (haveFrame) ShowFrame(count - 1); }
+                { _streamFollow = true; if (haveFrame) ShowFrame(_latestLiveFrame); }
             }
             else
             {
@@ -547,18 +730,38 @@ namespace SirRobin.Viewer
 
         void TogglePause()
         {
-            if (live)
+            if (UsesObservability)
             {
                 _streamFollow = !_streamFollow;
-                if (_streamFollow && _run != null && _run.Frames != null && _run.Frames.Count > 0)
-                    ShowFrame(_run.Frames.Count - 1);
+                if (_streamFollow && _latestLiveFrame != null)
+                    ShowFrame(_latestLiveFrame);
             }
             else playing = !playing;
         }
 
+        void ReturnToLive()
+        {
+            _streamFollow = true;
+            if (_latestLiveFrame != null)
+                ShowFrame(_latestLiveFrame);
+        }
+
+        void AddObservabilityDiagnostic(string diagnostic)
+        {
+            if (string.IsNullOrEmpty(diagnostic))
+                return;
+            if (_observabilityDiagnostics.Count > 0 &&
+                string.Equals(_observabilityDiagnostics[_observabilityDiagnostics.Count - 1], diagnostic,
+                    System.StringComparison.Ordinal))
+                return;
+            _observabilityDiagnostics.Add(diagnostic);
+            if (_observabilityDiagnostics.Count > 20)
+                _observabilityDiagnostics.RemoveAt(0);
+        }
+
         string PauseLabel()
         {
-            if (live) return _streamFollow ? "Pause" : "Resume";
+            if (UsesObservability) return _streamFollow ? "Pause" : "Resume";
             return playing ? "Pause" : "Play";
         }
 
@@ -582,6 +785,32 @@ namespace SirRobin.Viewer
                     if (row != null)
                         foreach (var v in row) s += v;
             return s;
+        }
+
+        static bool TryReadPositiveFloat(JObject source, string field, out float value)
+        {
+            value = 0f;
+            var token = source?[field];
+            if (token == null || (token.Type != JTokenType.Integer && token.Type != JTokenType.Float))
+                return false;
+            var number = token.Value<double>();
+            if (double.IsNaN(number) || double.IsInfinity(number) || number <= 0d || number > float.MaxValue)
+                return false;
+            value = (float)number;
+            return true;
+        }
+
+        static bool TryReadPositiveInt(JObject source, string field, out int value)
+        {
+            value = 0;
+            var token = source?[field];
+            if (token == null || token.Type != JTokenType.Integer)
+                return false;
+            var number = token.Value<long>();
+            if (number <= 0 || number > int.MaxValue)
+                return false;
+            value = (int)number;
+            return true;
         }
 
         // One normalized lane of vertical bars, newest sample at the right edge.

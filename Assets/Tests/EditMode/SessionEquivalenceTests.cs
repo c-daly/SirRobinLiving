@@ -274,11 +274,9 @@ namespace SirRobin.Viewer.Tests
                 var session = new ObservabilitySession();
                 Assert.IsTrue(SpinWait.SpinUntil(() =>
                 {
-                    while (client.TryDequeue(out var line))
-                        session.AcceptLine(line);
+                    client.DrainInto(session);
                     return session.LastAcceptedSequence == 1;
                 }, 3000));
-                client.AdvanceAfterSequence(session.LastAcceptedSequence);
                 client.AdvanceAfterSequence(0);
                 allowReconnect.Set();
                 Assert.IsTrue(SpinWait.SpinUntil(() => requests.Count >= 2 || serverFailure != null, 3000));
@@ -324,6 +322,93 @@ namespace SirRobin.Viewer.Tests
             {
                 client.Start();
                 Assert.IsTrue(SpinWait.SpinUntil(() => client.TryDequeueDiagnostic(out _), 3000));
+            }
+            finally
+            {
+                client.Stop();
+                listener.Stop();
+            }
+        }
+
+        [Test]
+        public void StreamClientBoundsQueuedLinesAndDisconnectsForDurableReplay()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var endpoint = (IPEndPoint)listener.LocalEndpoint;
+            var server = new Thread(() =>
+            {
+                try
+                {
+                    using (var socket = listener.AcceptTcpClient())
+                    using (var stream = socket.GetStream())
+                    using (var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, true))
+                    {
+                        reader.ReadLine();
+                        var bytes = Encoding.UTF8.GetBytes(
+                            DescriptorLine + "\n" + MetricLine + "\n" + BirthLine + "\n");
+                        stream.Write(bytes, 0, bytes.Length);
+                        stream.Flush();
+                    }
+                }
+                finally
+                {
+                    listener.Stop();
+                }
+            }) { IsBackground = true };
+            server.Start();
+            var client = new SessionStreamClient(
+                "127.0.0.1", endpoint.Port, 0, maxQueuedLines: 2, maxQueuedUtf8Bytes: 1024 * 1024);
+            try
+            {
+                client.Start();
+                Assert.IsTrue(SpinWait.SpinUntil(() => client.TryDequeueDiagnostic(out _), 3000));
+                Assert.LessOrEqual(client.QueuedLineCount, 2);
+                var session = new ObservabilitySession();
+                Assert.AreEqual(2, client.DrainInto(session));
+                Assert.AreEqual(1, session.LastAcceptedSequence);
+            }
+            finally
+            {
+                client.Stop();
+                listener.Stop();
+            }
+        }
+
+        [Test]
+        public void StreamClientBoundsAnUnterminatedOversizedLine()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var endpoint = (IPEndPoint)listener.LocalEndpoint;
+            var server = new Thread(() =>
+            {
+                try
+                {
+                    using (var socket = listener.AcceptTcpClient())
+                    using (var stream = socket.GetStream())
+                    using (var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, true))
+                    {
+                        reader.ReadLine();
+                        var bytes = Encoding.UTF8.GetBytes(new string('x', 64));
+                        stream.Write(bytes, 0, bytes.Length);
+                        stream.Flush();
+                    }
+                }
+                finally
+                {
+                    listener.Stop();
+                }
+            }) { IsBackground = true };
+            server.Start();
+            var client = new SessionStreamClient(
+                "127.0.0.1", endpoint.Port, 0, maxQueuedLines: 2, maxQueuedUtf8Bytes: 16);
+            try
+            {
+                client.Start();
+                Assert.IsTrue(SpinWait.SpinUntil(() => client.TryDequeueDiagnostic(out _), 3000));
+                Assert.AreEqual(0, client.QueuedLineCount);
+                Assert.IsFalse(client.TryDequeue(out _));
             }
             finally
             {

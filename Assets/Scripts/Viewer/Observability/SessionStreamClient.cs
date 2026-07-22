@@ -13,18 +13,27 @@ namespace SirRobin.Viewer.Observability
         private readonly string host;
         private readonly int port;
         private long afterSequence;
-        private readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
+        private readonly ConcurrentQueue<QueuedLine> lines = new ConcurrentQueue<QueuedLine>();
         private readonly ConcurrentQueue<string> diagnostics = new ConcurrentQueue<string>();
         private readonly AutoResetEvent retrySignal = new AutoResetEvent(false);
         private readonly object lifecycleLock = new object();
+        private readonly int maxQueuedLines;
+        private readonly long maxQueuedUtf8Bytes;
         private Thread worker;
         private TcpClient activeClient;
         private volatile bool running;
         private volatile bool connected;
         private bool disposed;
         private string lastDiagnostic;
+        private int queuedLineCount;
+        private long queuedUtf8Bytes;
 
-        public SessionStreamClient(string host, int port, long afterSequence = 0)
+        public SessionStreamClient(
+            string host,
+            int port,
+            long afterSequence = 0,
+            int maxQueuedLines = 1024,
+            long maxQueuedUtf8Bytes = 16L * 1024L * 1024L)
         {
             if (string.IsNullOrWhiteSpace(host))
                 throw new ArgumentException("A stream host must be provided.", nameof(host));
@@ -32,12 +41,19 @@ namespace SirRobin.Viewer.Observability
                 throw new ArgumentOutOfRangeException(nameof(port));
             if (afterSequence < 0)
                 throw new ArgumentOutOfRangeException(nameof(afterSequence));
+            if (maxQueuedLines <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxQueuedLines));
+            if (maxQueuedUtf8Bytes <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxQueuedUtf8Bytes));
             this.host = host;
             this.port = port;
             this.afterSequence = afterSequence;
+            this.maxQueuedLines = maxQueuedLines;
+            this.maxQueuedUtf8Bytes = maxQueuedUtf8Bytes;
         }
 
         public bool Connected => connected;
+        public int QueuedLineCount => Volatile.Read(ref queuedLineCount);
 
         public void Start()
         {
@@ -85,7 +101,15 @@ namespace SirRobin.Viewer.Observability
 
         public bool TryDequeue(out string line)
         {
-            return lines.TryDequeue(out line);
+            if (!lines.TryDequeue(out var queued))
+            {
+                line = null;
+                return false;
+            }
+            Interlocked.Decrement(ref queuedLineCount);
+            Interlocked.Add(ref queuedUtf8Bytes, -queued.Utf8Bytes);
+            line = queued.Value;
+            return true;
         }
 
         public bool TryDequeueDiagnostic(out string diagnostic)
@@ -105,6 +129,20 @@ namespace SirRobin.Viewer.Observability
                 if (Interlocked.CompareExchange(ref afterSequence, acceptedSequence, current) == current)
                     return;
             }
+        }
+
+        public int DrainInto(ObservabilitySession session)
+        {
+            if (session == null)
+                throw new ArgumentNullException(nameof(session));
+            var drained = 0;
+            while (TryDequeue(out var line))
+            {
+                session.AcceptLine(line);
+                AdvanceAfterSequence(session.LastAcceptedSequence);
+                drained++;
+            }
+            return drained;
         }
 
         public void Dispose()
@@ -167,6 +205,7 @@ namespace SirRobin.Viewer.Observability
             using (var reader = new StreamReader(stream, new UTF8Encoding(false, true), false, 4096, true))
             {
                 var line = new StringBuilder();
+                long lineUtf8Bytes = 0;
                 while (running)
                 {
                     var value = reader.Read();
@@ -174,17 +213,36 @@ namespace SirRobin.Viewer.Observability
                         return;
                     if (value != '\n')
                     {
-                        line.Append((char)value);
+                        var character = (char)value;
+                        lineUtf8Bytes += Utf8BytesFor(character);
+                        if (lineUtf8Bytes + 1L > maxQueuedUtf8Bytes)
+                            throw new IOException(
+                                "Observability line exceeded the input retention boundary; reconnecting for durable replay.");
+                        line.Append(character);
                         continue;
                     }
 
                     if (line.Length > 0 && line[line.Length - 1] == '\r')
                         line.Length--;
-                    lines.Enqueue(line.ToString());
+                    EnqueueCompleteLine(line.ToString());
                     lastDiagnostic = null;
                     line.Clear();
+                    lineUtf8Bytes = 0;
                 }
             }
+        }
+
+        private static int Utf8BytesFor(char value)
+        {
+            if (value <= 0x7f)
+                return 1;
+            if (value <= 0x7ff)
+                return 2;
+            if (char.IsHighSurrogate(value))
+                return 0;
+            if (char.IsLowSurrogate(value))
+                return 4;
+            return 3;
         }
 
         private void ReportDiagnostic(string diagnostic)
@@ -193,6 +251,21 @@ namespace SirRobin.Viewer.Observability
                 return;
             lastDiagnostic = diagnostic;
             diagnostics.Enqueue(diagnostic);
+        }
+
+        private void EnqueueCompleteLine(string line)
+        {
+            var utf8Bytes = Encoding.UTF8.GetByteCount(line) + 1L;
+            var lineCount = Interlocked.Increment(ref queuedLineCount);
+            var byteCount = Interlocked.Add(ref queuedUtf8Bytes, utf8Bytes);
+            if (lineCount > maxQueuedLines || byteCount > maxQueuedUtf8Bytes)
+            {
+                Interlocked.Decrement(ref queuedLineCount);
+                Interlocked.Add(ref queuedUtf8Bytes, -utf8Bytes);
+                throw new IOException(
+                    "Observability input buffer reached its retention boundary; reconnecting for durable replay.");
+            }
+            lines.Enqueue(new QueuedLine(line, utf8Bytes));
         }
 
         private void CloseActiveClient()
@@ -204,6 +277,18 @@ namespace SirRobin.Viewer.Observability
             catch (ObjectDisposedException)
             {
             }
+        }
+
+        private readonly struct QueuedLine
+        {
+            internal QueuedLine(string value, long utf8Bytes)
+            {
+                Value = value;
+                Utf8Bytes = utf8Bytes;
+            }
+
+            internal string Value { get; }
+            internal long Utf8Bytes { get; }
         }
     }
 }
