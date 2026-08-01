@@ -46,17 +46,20 @@ namespace SirRobin.Viewer.Observability
             string key,
             string label,
             int priority,
-            IReadOnlyList<RecordEnvelope> records)
+            IReadOnlyList<RecordEnvelope> records,
+            int totalRecordCount = -1)
         {
             Key = key;
             Label = label;
             Priority = priority;
             Records = records;
+            TotalRecordCount = totalRecordCount < 0 ? records.Count : totalRecordCount;
         }
 
         public string Key { get; }
         public string Label { get; }
         public int Priority { get; }
+        public int TotalRecordCount { get; }
         public IReadOnlyList<RecordEnvelope> Records { get; }
     }
 
@@ -65,6 +68,21 @@ namespace SirRobin.Viewer.Observability
         private readonly MetricDefinition[] metricDefinitions;
         private readonly RecordTypeDefinition[] recordTypeDefinitions;
         private readonly RecordIndex index;
+        private long metricLanesVersion = -1;
+        private IReadOnlyList<PopulationMetricLane> metricLanesCache;
+        private long categoryCacheVersion = -1;
+        private double? categoryCacheLower;
+        private double? categoryCacheUpper;
+        private bool categoryCacheUsesTime;
+        private int categoryCacheMaxRecords;
+        private IReadOnlyList<PopulationRecordCategory> categoryCache;
+        private long subjectCacheVersion = -1;
+        private string subjectCacheKind;
+        private string subjectCacheId;
+        private int subjectCacheMaxRecords;
+        private int subjectCacheTotal;
+        private IReadOnlyList<RecordEnvelope> subjectCache;
+
         private string selectedRecordId;
 
         public PopulationViewModel(SessionDescriptor descriptor, RecordIndex index)
@@ -80,6 +98,8 @@ namespace SirRobin.Viewer.Observability
         {
             get
             {
+                if (metricLanesCache != null && metricLanesVersion == index.Version)
+                    return metricLanesCache;
                 var lanes = new List<PopulationMetricLane>();
                 foreach (var definition in metricDefinitions)
                 {
@@ -104,33 +124,108 @@ namespace SirRobin.Viewer.Observability
                         definition.Unit,
                         samples.AsReadOnly()));
                 }
-                return lanes.AsReadOnly();
+                metricLanesCache = lanes.AsReadOnly();
+                metricLanesVersion = index.Version;
+                return metricLanesCache;
             }
         }
 
-        public IReadOnlyList<PopulationRecordCategory> RecordCategories
+        public IReadOnlyList<PopulationRecordCategory> RecordCategories =>
+            BuildRecordCategories(null, null, false, int.MaxValue);
+
+        public IReadOnlyList<PopulationRecordCategory> RecordCategoriesPage(int maxRecordsPerCategory)
         {
-            get
+            return BuildRecordCategories(null, null, false, maxRecordsPerCategory);
+        }
+
+        public IReadOnlyList<PopulationRecordCategory> RecordCategoriesInRange(
+            double lower,
+            double upper,
+            bool usesTime,
+            int maxRecordsPerCategory = int.MaxValue)
+        {
+            return BuildRecordCategories(lower, upper, usesTime, maxRecordsPerCategory);
+        }
+
+        public IReadOnlyList<RecordEnvelope> RecordsForSubject(string kind, string id)
+        {
+            return RecordsForSubject(kind, id, int.MaxValue, out _);
+        }
+
+        public IReadOnlyList<RecordEnvelope> RecordsForSubject(
+            string kind, string id, int maxRecords, out int totalRecordCount)
+        {
+            if (subjectCache != null && subjectCacheVersion == index.Version &&
+                subjectCacheMaxRecords == maxRecords &&
+                string.Equals(subjectCacheKind, kind, StringComparison.Ordinal) &&
+                string.Equals(subjectCacheId, id, StringComparison.Ordinal))
             {
-                var categories = new List<PopulationRecordCategory>();
-                foreach (var definition in recordTypeDefinitions)
-                {
-                    var indexedRecords = index.RecordsOfType(definition.Key);
-                    if (indexedRecords.Count == 0)
-                        continue;
-                    var records = new RecordEnvelope[indexedRecords.Count];
-                    for (var i = 0; i < records.Length; i++)
-                        records[i] = RecordCopies.CloneRecord(
-                            indexedRecords[i],
-                            indexedRecords[i].Payload != null);
-                    categories.Add(new PopulationRecordCategory(
-                        definition.Key,
-                        definition.Label,
-                        definition.Priority,
-                        Array.AsReadOnly(records)));
-                }
-                return categories.AsReadOnly();
+                totalRecordCount = subjectCacheTotal;
+                return CopyRecords(subjectCache);
             }
+
+            subjectCache = index.RecordsForSubject(kind, id, maxRecords, out subjectCacheTotal);
+            subjectCacheVersion = index.Version;
+            subjectCacheKind = kind;
+            subjectCacheId = id;
+            subjectCacheMaxRecords = maxRecords;
+            totalRecordCount = subjectCacheTotal;
+            return CopyRecords(subjectCache);
+        }
+
+        private IReadOnlyList<PopulationRecordCategory> BuildRecordCategories(
+            double? lower,
+            double? upper,
+            bool usesTime,
+            int maxRecordsPerCategory)
+        {
+            if (categoryCache != null && categoryCacheVersion == index.Version &&
+                categoryCacheLower == lower && categoryCacheUpper == upper &&
+                categoryCacheUsesTime == usesTime && categoryCacheMaxRecords == maxRecordsPerCategory)
+                return CopyCategories(categoryCache);
+
+            var categories = new List<PopulationRecordCategory>();
+            foreach (var definition in recordTypeDefinitions)
+            {
+                var records = index.RecordsOfTypePage(
+                    definition.Key, lower, upper, usesTime, maxRecordsPerCategory, out var total);
+                if (total == 0)
+                    continue;
+                categories.Add(new PopulationRecordCategory(
+                    definition.Key, definition.Label, definition.Priority, records, total));
+            }
+            categoryCache = categories.AsReadOnly();
+            categoryCacheVersion = index.Version;
+            categoryCacheLower = lower;
+            categoryCacheUpper = upper;
+            categoryCacheUsesTime = usesTime;
+            categoryCacheMaxRecords = maxRecordsPerCategory;
+            return CopyCategories(categoryCache);
+        }
+
+        private static IReadOnlyList<PopulationRecordCategory> CopyCategories(
+            IReadOnlyList<PopulationRecordCategory> source)
+        {
+            var categories = new PopulationRecordCategory[source.Count];
+            for (var i = 0; i < source.Count; i++)
+            {
+                var records = CopyRecords(source[i].Records);
+                categories[i] = new PopulationRecordCategory(
+                    source[i].Key,
+                    source[i].Label,
+                    source[i].Priority,
+                    records,
+                    source[i].TotalRecordCount);
+            }
+            return Array.AsReadOnly(categories);
+        }
+
+        private static IReadOnlyList<RecordEnvelope> CopyRecords(IReadOnlyList<RecordEnvelope> source)
+        {
+            var records = new RecordEnvelope[source.Count];
+            for (var i = 0; i < source.Count; i++)
+                records[i] = RecordCopies.CloneRecord(source[i], source[i].Payload != null);
+            return Array.AsReadOnly(records);
         }
 
         public IReadOnlyList<SequenceGap> SequenceGaps

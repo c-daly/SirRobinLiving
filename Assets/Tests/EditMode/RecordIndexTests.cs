@@ -265,6 +265,36 @@ namespace SirRobin.Viewer.Tests
             }
         }
 
+        [Test]
+        public void HighVolumePayloadRetentionIsBoundedWithoutDroppingMetadata()
+        {
+            var index = new RecordIndex(
+                "run", metricPayloadCapacity: 600, creatureSamplePayloadCapacity: 600);
+            index.Add(Record(
+                "metric:1",
+                1,
+                "metric.sample",
+                payload: JObject.Parse("{\"values\":{\"population.count\":3}}")));
+            for (var sequence = 2; sequence <= 602; sequence++)
+            {
+                index.Add(Record(
+                    "creature:" + sequence,
+                    sequence,
+                    "sample.creature",
+                    payload: JObject.Parse("{\"position\":[1,2,3],\"reserve\":42}")));
+            }
+
+            Assert.AreEqual(601, index.RecordsOfType("sample.creature").Count);
+            Assert.IsTrue(index.TryGetRecord("metric:1", out var metric));
+            Assert.IsNotNull(metric.Payload);
+            Assert.IsTrue(index.TryGetRecord("creature:2", out var evicted));
+            Assert.IsNull(evicted.Payload);
+            Assert.IsTrue(index.TryGetRecord("creature:3", out var oldestRetained));
+            Assert.IsNotNull(oldestRetained.Payload);
+            Assert.IsTrue(index.TryGetRecord("creature:602", out var newest));
+            Assert.IsNotNull(newest.Payload);
+        }
+
         private static RecordEnvelope Record(
             string recordId,
             long sequence,

@@ -69,10 +69,13 @@ namespace SirRobin.Viewer.Observability
                 return;
             }
 
+            var presentationRejection = GetPresentationRejection(record);
             AddResult result;
             try
             {
-                result = Index.Add(record);
+                result = presentationRejection == null
+                    ? Index.Add(record)
+                    : Index.SkipPresentation(record);
             }
             catch (ArgumentException exception)
             {
@@ -97,6 +100,11 @@ namespace SirRobin.Viewer.Observability
             if (result == AddResult.Gap)
                 RaiseDiagnostic("Sequence gap detected before record '" + record.RecordId + "'.");
 
+            if (presentationRejection != null)
+            {
+                RaiseDiagnostic("Skipped record '" + record.RecordId + "': " + presentationRejection);
+                return;
+            }
             if (IsSnapshot(record.RecordType))
             {
                 var retained = Snapshots.Add(record);
@@ -111,6 +119,44 @@ namespace SirRobin.Viewer.Observability
                 RecordAccepted?.Invoke(indexedRecord);
         }
 
+        private string GetPresentationRejection(RecordEnvelope record)
+        {
+            var recordTypeDeclared = false;
+            foreach (var definition in descriptor.RecordTypes)
+            {
+                if (string.Equals(definition.Key, record.RecordType, StringComparison.Ordinal))
+                {
+                    recordTypeDeclared = true;
+                    break;
+                }
+            }
+            if (!recordTypeDeclared)
+                return "record type '" + record.RecordType + "' is not declared by the session descriptor.";
+            if (!string.Equals(record.RecordType, "metric.sample", StringComparison.Ordinal))
+                return null;
+
+            var values = record.Payload?["values"] as JObject;
+            if (values == null || !values.HasValues)
+                return "metric.sample payload must contain non-empty values.";
+            foreach (var property in values.Properties())
+            {
+                var metricDeclared = false;
+                foreach (var definition in descriptor.Metrics)
+                {
+                    if (string.Equals(definition.Key, property.Name, StringComparison.Ordinal))
+                    {
+                        metricDeclared = true;
+                        break;
+                    }
+                }
+                if (!metricDeclared)
+                    return "metric '" + property.Name + "' is not declared by the session descriptor.";
+                if (property.Value.Type != JTokenType.Integer && property.Value.Type != JTokenType.Float)
+                    return "metric '" + property.Name + "' must have a numeric value.";
+            }
+
+            return null;
+        }
         private void RaiseDiagnostic(string diagnostic)
         {
             DiagnosticRaised?.Invoke(diagnostic);

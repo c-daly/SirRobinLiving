@@ -282,22 +282,33 @@ namespace SirRobin.Viewer.Observability
 
         private void DrawReceivedCategories(ObservabilityOverlayContext context)
         {
-            var categories = context.Model.RecordCategories;
+            var categories = hasRange
+                ? context.Model.RecordCategoriesInRange(rangeStart, rangeEnd, rangeUsesTime, 50)
+                : context.Model.RecordCategoriesPage(50);
             if (categories.Count == 0)
                 return;
 
             GUILayout.Space(6f);
             GUILayout.Label("Received record categories");
-            GUILayout.BeginHorizontal();
+            GUILayout.BeginVertical();
             foreach (var category in categories)
             {
-                if (GUILayout.Button(category.Label + " (" + category.Records.Count + ")", GUILayout.ExpandWidth(false)))
+                GUILayout.BeginVertical(GUI.skin.box);
+                GUILayout.Label(category.Label + " (" + category.TotalRecordCount + ")");
+                var omitted = category.TotalRecordCount - category.Records.Count;
+                if (omitted > 0)
+                    GUILayout.Label(omitted + " older matching records omitted from this list");
+                for (var i = category.Records.Count - 1; i >= 0; i--)
                 {
-                    navigation.Open(category.Records[category.Records.Count - 1].RecordId);
+                    var record = category.Records[i];
+                    if (!GUILayout.Button(record.RecordId, GUILayout.ExpandWidth(false)))
+                        continue;
+                    navigation.Open(record.RecordId);
                     selectedSubject = null;
                 }
+                GUILayout.EndVertical();
             }
-            GUILayout.EndHorizontal();
+            GUILayout.EndVertical();
         }
 
         private void DrawSelectedRecord(ObservabilityOverlayContext context)
@@ -305,7 +316,7 @@ namespace SirRobin.Viewer.Observability
             var selected = navigation.CurrentRecordId;
             if (string.IsNullOrEmpty(selected))
             {
-                DrawSelectedSubject();
+                DrawSelectedSubject(context);
                 return;
             }
             if (!context.Model.SelectRecord(selected))
@@ -325,8 +336,7 @@ namespace SirRobin.Viewer.Observability
             var links = record.Links ?? Array.Empty<RecordLink>();
             if (links.Length == 0)
             {
-                GUILayout.Label("no further data supplied");
-                return;
+                GUILayout.Label("no supplied links");
             }
             GUILayout.Label("Supplied links");
             foreach (var link in links)
@@ -345,16 +355,34 @@ namespace SirRobin.Viewer.Observability
                     context.SubjectSelected?.Invoke(link.Subject);
                 }
             }
-            DrawSelectedSubject();
+            DrawSelectedSubject(context);
         }
 
-        private void DrawSelectedSubject()
+        private void DrawSelectedSubject(ObservabilityOverlayContext context)
         {
             if (selectedSubject == null)
                 return;
             GUILayout.Space(4f);
             GUILayout.Label("Subject " + selectedSubject.Label + " · " + selectedSubject.Kind + ":" + selectedSubject.Id);
-            GUILayout.Label("no further data supplied");
+            var records = context.Model.RecordsForSubject(
+                selectedSubject.Kind, selectedSubject.Id, 50, out var totalRecordCount);
+            if (records.Count == 0)
+            {
+                GUILayout.Label("no further data supplied");
+                return;
+            }
+            GUILayout.Label("Supplied subject records");
+            var omitted = totalRecordCount - records.Count;
+            if (omitted > 0)
+                GUILayout.Label(omitted + " older subject records omitted from this list");
+            for (var i = records.Count - 1; i >= 0; i--)
+            {
+                var record = records[i];
+                if (!GUILayout.Button(record.RecordId + " - " + record.RecordType, GUILayout.ExpandWidth(false)))
+                    continue;
+                navigation.Open(record.RecordId);
+                selectedSubject = null;
+            }
         }
 
         private static SubjectRef CloneSubject(SubjectRef source)
@@ -362,33 +390,156 @@ namespace SirRobin.Viewer.Observability
             return new SubjectRef { Kind = source.Kind, Id = source.Id, Label = source.Label };
         }
 
+        public static IReadOnlyList<string> BuildJsonRows(
+            JToken value,
+            string root,
+            int maxRows = 64,
+            int maxDepth = 6,
+            int maxArrayItems = 32,
+            int maxCharactersPerRow = 512)
+        {
+            if (maxRows <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxRows));
+            if (maxDepth <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxDepth));
+            if (maxArrayItems <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxArrayItems));
+            if (maxCharactersPerRow <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxCharactersPerRow));
+            if (value == null)
+                return Array.Empty<string>();
+
+            var rows = new List<string>(Math.Min(maxRows, 64));
+            var truncated = false;
+            var maxPathCharacters = Math.Max(32, maxCharactersPerRow / 2);
+            AppendJsonRows(value, TruncateJsonText(root, maxPathCharacters, "... <path truncated>"),
+                0, maxRows, maxDepth, maxArrayItems, maxCharactersPerRow, rows, ref truncated);
+            if (truncated)
+            {
+                const string omission = "... additional supplied data omitted";
+                if (rows.Count == maxRows)
+                    rows[rows.Count - 1] = omission;
+                else
+                    rows.Add(omission);
+            }
+            for (var i = 0; i < rows.Count; i++)
+                rows[i] = TruncateJsonRow(rows[i], maxCharactersPerRow);
+            return rows.AsReadOnly();
+        }
+
+        private static void AppendJsonRows(
+            JToken token,
+            string path,
+            int depth,
+            int maxRows,
+            int maxDepth,
+            int maxArrayItems,
+            int maxCharactersPerRow,
+            List<string> rows,
+            ref bool truncated)
+        {
+            if (rows.Count >= maxRows)
+            {
+                truncated = true;
+                return;
+            }
+            if (depth >= maxDepth)
+            {
+                AddJsonRow(path + " = <" + token.Type + " contents omitted>", maxRows, rows, ref truncated);
+                return;
+            }
+
+            if (token is JObject objectValue)
+            {
+                foreach (var property in objectValue.Properties())
+                {
+                    var childPath = AppendJsonPath(
+                        path, ".", property.Name, Math.Max(32, maxCharactersPerRow / 2));
+                    AppendJsonRows(property.Value, childPath, depth + 1,
+                        maxRows, maxDepth, maxArrayItems, maxCharactersPerRow, rows, ref truncated);
+                    if (rows.Count >= maxRows)
+                        break;
+                }
+                return;
+            }
+            if (token is JArray array)
+            {
+                var shown = Math.Min(array.Count, maxArrayItems);
+                for (var i = 0; i < shown; i++)
+                {
+                    var childPath = AppendJsonPath(
+                        path, "[", i + "]", Math.Max(32, maxCharactersPerRow / 2));
+                    AppendJsonRows(array[i], childPath, depth + 1,
+                        maxRows, maxDepth, maxArrayItems, maxCharactersPerRow, rows, ref truncated);
+                    if (rows.Count >= maxRows)
+                        break;
+                }
+                if (array.Count > shown)
+                    AddJsonRow(path + " = <" + (array.Count - shown) + " array items omitted>",
+                        maxRows, rows, ref truncated);
+                return;
+            }
+            var scalar = FormatScalar(token, maxCharactersPerRow);
+            AddJsonRow(path + " = " + scalar, maxRows, rows, ref truncated);
+        }
+
+        private static void AddJsonRow(string row, int maxRows, List<string> rows, ref bool truncated)
+        {
+            if (rows.Count >= maxRows)
+            {
+                truncated = true;
+                return;
+            }
+            rows.Add(row);
+        }
+        private static string AppendJsonPath(
+            string path, string separator, string component, int maxPathCharacters)
+        {
+            path = TruncateJsonText(path, maxPathCharacters, "... <path truncated>");
+            var available = maxPathCharacters - path.Length - separator.Length;
+            if (available <= 0)
+                return path;
+            var boundedComponent = TruncateJsonText(component, available, "... <path truncated>");
+            return path + separator + boundedComponent;
+        }
+
+        private static string FormatScalar(JToken token, int maxCharacters)
+        {
+            if (token.Type == JTokenType.String)
+            {
+                var value = token.Value<string>() ?? string.Empty;
+                return JsonConvert.ToString(
+                    TruncateJsonText(value, maxCharacters, "... <truncated>"));
+            }
+            return TruncateJsonText(token.ToString(Formatting.None), maxCharacters, "... <truncated>");
+        }
+
+        private static string TruncateJsonText(string value, int maxCharacters, string suffix)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length <= maxCharacters)
+                return value ?? string.Empty;
+            if (maxCharacters <= suffix.Length)
+                return suffix.Substring(0, maxCharacters);
+            return value.Substring(0, maxCharacters - suffix.Length) + suffix;
+        }
+
+
+        private static string TruncateJsonRow(string row, int maxCharactersPerRow)
+        {
+            if (row.Length <= maxCharactersPerRow)
+                return row;
+            const string suffix = "... <truncated>";
+            if (maxCharactersPerRow <= suffix.Length)
+                return suffix.Substring(0, maxCharactersPerRow);
+            return row.Substring(0, maxCharactersPerRow - suffix.Length) + suffix;
+        }
+
         private static void DrawJsonRows(JToken value, string root)
         {
             if (value == null)
                 return;
-            foreach (var row in FlattenJson(value, root))
+            foreach (var row in BuildJsonRows(value, root))
                 GUILayout.Label(row);
-        }
-
-        private static IEnumerable<string> FlattenJson(JToken token, string path)
-        {
-            var objectValue = token as JObject;
-            if (objectValue != null)
-            {
-                foreach (var property in objectValue.Properties())
-                    foreach (var row in FlattenJson(property.Value, path + "." + property.Name))
-                        yield return row;
-                yield break;
-            }
-            var array = token as JArray;
-            if (array != null)
-            {
-                for (var i = 0; i < array.Count; i++)
-                    foreach (var row in FlattenJson(array[i], path + "[" + i + "]"))
-                        yield return row;
-                yield break;
-            }
-            yield return path + " = " + token.ToString(Formatting.None);
         }
 
         private static void DrawDiagnostics(ObservabilityOverlayContext context, PopulationViewModel model)
@@ -419,6 +570,18 @@ namespace SirRobin.Viewer.Observability
                 var oldest = context.Snapshots.OldestRetainedSequence;
                 GUILayout.Label("Retention: snapshot payloads before sequence " +
                     (oldest.HasValue ? oldest.Value.ToString() : "unknown") + " are unavailable.");
+            }
+            if (context.Index != null && context.Index.MetricPayloadsEvicted)
+            {
+                hasDiagnostics = true;
+                GUILayout.Label("Retention: only the newest " + context.Index.MetricPayloadCapacity +
+                    " metric payloads are available; older record metadata remains selectable.");
+            }
+            if (context.Index != null && context.Index.CreatureSamplePayloadsEvicted)
+            {
+                hasDiagnostics = true;
+                GUILayout.Label("Retention: only the newest " + context.Index.CreatureSamplePayloadCapacity +
+                    " creature-sample payloads are available; older record metadata remains selectable.");
             }
             if (hasDiagnostics)
                 GUILayout.Space(4f);

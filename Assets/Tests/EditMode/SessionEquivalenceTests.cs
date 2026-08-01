@@ -416,5 +416,36 @@ namespace SirRobin.Viewer.Tests
                 listener.Stop();
             }
         }
+
+        [Test]
+        public void UnsupportedAndMalformedRecordsAdvanceResumeWithoutEnteringPresentationIndexes()
+        {
+            var session = new ObservabilitySession();
+            var diagnostics = new List<string>();
+            var accepted = 0;
+            session.DiagnosticRaised += diagnostics.Add;
+            session.RecordAccepted += _ => accepted++;
+            session.AcceptLine(DescriptorLine);
+
+            var unsupported = MetricLine
+                .Replace("\"record_id\":\"metric:1\"", "\"record_id\":\"unknown:1\"")
+                .Replace("\"record_type\":\"metric.sample\"", "\"record_type\":\"event.unknown\"");
+            var malformed = MetricLine
+                .Replace("\"sequence\":1", "\"sequence\":2")
+                .Replace("\"record_id\":\"metric:1\"", "\"record_id\":\"metric:2\"")
+                .Replace("\"values\":{\"population.count\":3}", "\"values\":{}");
+            var valid = BirthLine.Replace("\"sequence\":2", "\"sequence\":3");
+
+            session.AcceptLine(unsupported);
+            session.AcceptLine(malformed);
+            session.AcceptLine(valid);
+
+            Assert.AreEqual(3, session.LastAcceptedSequence);
+            Assert.AreEqual(0, session.Index.RecordsOfType("event.unknown").Count);
+            Assert.AreEqual(0, session.Index.RecordsOfType("metric.sample").Count);
+            Assert.AreEqual(1, session.Index.RecordsOfType("event.birth").Count);
+            Assert.AreEqual(1, accepted);
+            Assert.AreEqual(2, diagnostics.Count);
+        }
     }
 }

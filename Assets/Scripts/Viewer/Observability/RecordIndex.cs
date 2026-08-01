@@ -52,6 +52,10 @@ namespace SirRobin.Viewer.Observability
             new Dictionary<SubjectKey, List<RecordEnvelope>>();
         private readonly Dictionary<string, List<RecordEnvelope>> recordsByType =
             new Dictionary<string, List<RecordEnvelope>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<RecordEnvelope>> recordsByTypeTime =
+            new Dictionary<string, List<RecordEnvelope>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<RecordEnvelope>> recordsByTypeStep =
+            new Dictionary<string, List<RecordEnvelope>>(StringComparer.Ordinal);
         private readonly Dictionary<string, List<RecordEnvelope>> metricSamplesByKey =
             new Dictionary<string, List<RecordEnvelope>>(StringComparer.Ordinal);
         private readonly Dictionary<string, List<RecordLink>> linksByRecordId =
@@ -59,16 +63,33 @@ namespace SirRobin.Viewer.Observability
         private readonly Dictionary<SubjectKey, List<TargetedRecordLink>> linksByTargetSubject =
             new Dictionary<SubjectKey, List<TargetedRecordLink>>();
         private readonly List<SequenceGap> sequenceGaps = new List<SequenceGap>();
+        private readonly PayloadRetentionPool metricPayloads;
+        private readonly PayloadRetentionPool creatureSamplePayloads;
         private long lastAcceptedSequence;
 
-        public RecordIndex(string sessionId)
+        public RecordIndex(
+            string sessionId,
+            int metricPayloadCapacity = 600,
+            int creatureSamplePayloadCapacity = 600)
         {
             if (string.IsNullOrEmpty(sessionId))
                 throw new ArgumentException("Session ID must be non-empty.", nameof(sessionId));
             this.sessionId = sessionId;
+            metricPayloads = new PayloadRetentionPool(metricPayloadCapacity, nameof(metricPayloadCapacity));
+            creatureSamplePayloads = new PayloadRetentionPool(
+                creatureSamplePayloadCapacity, nameof(creatureSamplePayloadCapacity));
         }
 
         public IReadOnlyList<SequenceGap> SequenceGaps => sequenceGaps.AsReadOnly();
+        public long Version { get; private set; }
+
+        public int MetricPayloadCapacity => metricPayloads.Capacity;
+
+        public int CreatureSamplePayloadCapacity => creatureSamplePayloads.Capacity;
+
+        public bool MetricPayloadsEvicted => metricPayloads.Evicted;
+
+        public bool CreatureSamplePayloadsEvicted => creatureSamplePayloads.Evicted;
 
         public AddResult Add(RecordEnvelope record)
         {
@@ -78,7 +99,7 @@ namespace SirRobin.Viewer.Observability
             if (!string.Equals(record.SessionId, sessionId, StringComparison.Ordinal))
                 return AddResult.RejectedSession;
             var fingerprint = Fingerprint(record);
-            var hasId = recordsById.ContainsKey(record.RecordId);
+            var hasId = fingerprintsByRecordId.ContainsKey(record.RecordId);
             var hasSequence = recordIdsBySequence.TryGetValue(record.Sequence, out var sequenceRecordId);
             if (hasId || hasSequence)
             {
@@ -91,7 +112,12 @@ namespace SirRobin.Viewer.Observability
             if (record.Sequence <= lastAcceptedSequence)
                 return AddResult.Conflict;
 
-            var indexedRecord = RecordCopies.CloneRecord(record, !IsSnapshot(record.RecordType));
+            var highVolume = IsHighVolume(record.RecordType);
+            var indexedRecord = RecordCopies.CloneRecord(
+                record,
+                !IsSnapshot(record.RecordType) && !highVolume);
+            if (highVolume)
+                RetainHighVolumePayload(record);
 
             var result = AddResult.Added;
             var expectedSequence = lastAcceptedSequence + 1;
@@ -104,6 +130,10 @@ namespace SirRobin.Viewer.Observability
             recordsById.Add(record.RecordId, indexedRecord);
             recordIdsBySequence.Add(record.Sequence, record.RecordId);
             fingerprintsByRecordId.Add(record.RecordId, fingerprint);
+            if (indexedRecord.TimeS.HasValue)
+                AddByCoordinate(recordsByTypeTime, record.RecordType, indexedRecord, true);
+            if (indexedRecord.Step.HasValue)
+                AddByCoordinate(recordsByTypeStep, record.RecordType, indexedRecord, false);
             AddTo(recordsByType, record.RecordType, indexedRecord);
 
             var subjects = indexedRecord.Subjects;
@@ -126,6 +156,41 @@ namespace SirRobin.Viewer.Observability
             if (string.Equals(record.RecordType, "metric.sample", StringComparison.Ordinal))
                 IndexMetricSamples(record, indexedRecord);
 
+            Version++;
+            lastAcceptedSequence = record.Sequence;
+            return result;
+        }
+
+        public AddResult SkipPresentation(RecordEnvelope record)
+        {
+            if (record == null)
+                throw new ArgumentNullException(nameof(record));
+            RecordCopies.ValidateRecord(record, true);
+            if (!string.Equals(record.SessionId, sessionId, StringComparison.Ordinal))
+                return AddResult.RejectedSession;
+            var fingerprint = Fingerprint(record);
+            var hasId = fingerprintsByRecordId.ContainsKey(record.RecordId);
+            var hasSequence = recordIdsBySequence.TryGetValue(record.Sequence, out var sequenceRecordId);
+            if (hasId || hasSequence)
+            {
+                var exactIdentity = hasId && hasSequence &&
+                    string.Equals(sequenceRecordId, record.RecordId, StringComparison.Ordinal);
+                var exactContent = exactIdentity &&
+                    string.Equals(fingerprintsByRecordId[record.RecordId], fingerprint, StringComparison.Ordinal);
+                return exactContent ? AddResult.Duplicate : AddResult.Conflict;
+            }
+            if (record.Sequence <= lastAcceptedSequence)
+                return AddResult.Conflict;
+
+            var result = AddResult.Added;
+            var expectedSequence = lastAcceptedSequence + 1;
+            if (record.Sequence > expectedSequence)
+            {
+                sequenceGaps.Add(new SequenceGap(expectedSequence, record.Sequence - 1));
+                result = AddResult.Gap;
+            }
+            recordIdsBySequence.Add(record.Sequence, record.RecordId);
+            fingerprintsByRecordId.Add(record.RecordId, fingerprint);
             lastAcceptedSequence = record.Sequence;
             return result;
         }
@@ -134,7 +199,7 @@ namespace SirRobin.Viewer.Observability
         {
             if (recordsById.TryGetValue(recordId, out var stored))
             {
-                record = RecordCopies.CloneRecord(stored, stored.Payload != null);
+                record = HydrateClone(stored);
                 return true;
             }
             record = null;
@@ -143,17 +208,58 @@ namespace SirRobin.Viewer.Observability
 
         public IReadOnlyList<RecordEnvelope> RecordsForSubject(string kind, string id)
         {
-            return ReadRecords(recordsBySubject, new SubjectKey(kind, id));
+            return RecordsForSubject(kind, id, int.MaxValue, out _);
+        }
+
+        public IReadOnlyList<RecordEnvelope> RecordsForSubject(
+            string kind, string id, int maxRecords, out int totalRecordCount)
+        {
+            if (!recordsBySubject.TryGetValue(new SubjectKey(kind, id), out var values))
+            {
+                totalRecordCount = 0;
+                return Array.Empty<RecordEnvelope>();
+            }
+            return ReadPage(values, 0, values.Count, maxRecords, out totalRecordCount);
         }
 
         public IReadOnlyList<RecordEnvelope> RecordsOfType(string recordType)
         {
-            return ReadRecords(recordsByType, recordType);
+            return RecordsOfTypePage(recordType, null, null, false, int.MaxValue, out _);
+        }
+
+        public IReadOnlyList<RecordEnvelope> RecordsOfTypePage(
+            string recordType,
+            double? lower,
+            double? upper,
+            bool usesTime,
+            int maxRecords,
+            out int totalRecordCount)
+        {
+            if (lower.HasValue != upper.HasValue)
+                throw new ArgumentException("Range bounds must both be supplied or both be absent.");
+            if (lower.HasValue &&
+                (double.IsNaN(lower.Value) || double.IsInfinity(lower.Value) ||
+                 double.IsNaN(upper.Value) || double.IsInfinity(upper.Value) || lower.Value > upper.Value))
+                throw new ArgumentOutOfRangeException(nameof(lower));
+
+            var source = lower.HasValue
+                ? usesTime ? recordsByTypeTime : recordsByTypeStep
+                : recordsByType;
+            if (!source.TryGetValue(recordType, out var values))
+            {
+                totalRecordCount = 0;
+                return Array.Empty<RecordEnvelope>();
+            }
+            var first = lower.HasValue ? LowerBound(values, lower.Value, usesTime) : 0;
+            var end = upper.HasValue ? UpperBound(values, upper.Value, usesTime) : values.Count;
+            return ReadPage(values, first, end, maxRecords, out totalRecordCount);
         }
 
         public IReadOnlyList<RecordEnvelope> MetricSamples(string metricKey)
         {
-            return ReadRecords(metricSamplesByKey, metricKey);
+            if (!metricSamplesByKey.TryGetValue(metricKey, out var values))
+                return Array.Empty<RecordEnvelope>();
+            return ReadPage(values, 0, values.Count, metricPayloads.Capacity, out _);
         }
 
         public IReadOnlyList<RecordLink> LinksFrom(string recordId)
@@ -192,22 +298,114 @@ namespace SirRobin.Viewer.Observability
                 AddTo(metricSamplesByKey, property.Name, indexedRecord);
         }
 
+        private void RetainHighVolumePayload(RecordEnvelope record)
+        {
+            if (string.Equals(record.RecordType, "metric.sample", StringComparison.Ordinal))
+                metricPayloads.Retain(record);
+            else
+                creatureSamplePayloads.Retain(record);
+        }
+
+        private RecordEnvelope HydrateClone(RecordEnvelope stored)
+        {
+            var clone = RecordCopies.CloneRecord(stored, stored.Payload != null);
+            if (clone.Payload != null)
+                return clone;
+            if (metricPayloads.TryGet(stored.RecordId, out var retainedPayload) ||
+                creatureSamplePayloads.TryGet(stored.RecordId, out retainedPayload))
+                clone.Payload = (JObject)retainedPayload.DeepClone();
+            return clone;
+        }
+
+        private static bool IsHighVolume(string recordType)
+        {
+            return string.Equals(recordType, "metric.sample", StringComparison.Ordinal) ||
+                   string.Equals(recordType, "sample.creature", StringComparison.Ordinal);
+        }
+
         private static bool IsSnapshot(string recordType)
         {
             return string.Equals(recordType, "snapshot.render", StringComparison.Ordinal) ||
                    string.Equals(recordType, "snapshot.field", StringComparison.Ordinal);
         }
 
-        private static IReadOnlyList<RecordEnvelope> ReadRecords<TKey>(
-            Dictionary<TKey, List<RecordEnvelope>> index,
-            TKey key)
+        private IReadOnlyList<RecordEnvelope> ReadPage(
+            List<RecordEnvelope> values,
+            int first,
+            int end,
+            int maxRecords,
+            out int totalRecordCount)
         {
-            if (!index.TryGetValue(key, out var values))
-                return Array.Empty<RecordEnvelope>();
-            var result = new RecordEnvelope[values.Count];
-            for (var i = 0; i < values.Count; i++)
-                result[i] = RecordCopies.CloneRecord(values[i], values[i].Payload != null);
+            if (maxRecords <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxRecords));
+            totalRecordCount = Math.Max(0, end - first);
+            var count = Math.Min(totalRecordCount, maxRecords);
+            var pageFirst = end - count;
+            var result = new RecordEnvelope[count];
+            for (var i = 0; i < count; i++)
+                result[i] = HydrateClone(values[pageFirst + i]);
             return Array.AsReadOnly(result);
+        }
+
+        private static void AddByCoordinate(
+            Dictionary<string, List<RecordEnvelope>> index,
+            string recordType,
+            RecordEnvelope record,
+            bool usesTime)
+        {
+            if (!index.TryGetValue(recordType, out var values))
+            {
+                values = new List<RecordEnvelope>();
+                index.Add(recordType, values);
+            }
+            var first = 0;
+            var end = values.Count;
+            var coordinate = Coordinate(record, usesTime);
+            while (first < end)
+            {
+                var middle = first + (end - first) / 2;
+                var comparison = Coordinate(values[middle], usesTime).CompareTo(coordinate);
+                if (comparison < 0 || comparison == 0 && values[middle].Sequence <= record.Sequence)
+                    first = middle + 1;
+                else
+                    end = middle;
+            }
+            values.Insert(first, record);
+        }
+
+        private static int LowerBound(List<RecordEnvelope> values, double target, bool usesTime)
+        {
+            var first = 0;
+            var end = values.Count;
+            while (first < end)
+            {
+                var middle = first + (end - first) / 2;
+                if (Coordinate(values[middle], usesTime) < target)
+                    first = middle + 1;
+                else
+                    end = middle;
+            }
+            return first;
+        }
+
+        private static int UpperBound(List<RecordEnvelope> values, double target, bool usesTime)
+        {
+            var first = 0;
+            var end = values.Count;
+            while (first < end)
+            {
+                var middle = first + (end - first) / 2;
+                if (Coordinate(values[middle], usesTime) <= target)
+                    first = middle + 1;
+                else
+                    end = middle;
+            }
+            return first;
+        }
+
+        private static double Coordinate(RecordEnvelope record, bool usesTime)
+        {
+            return usesTime ? record.TimeS.Value : record.Step.Value;
         }
 
         private static void AddTo<TKey, TValue>(Dictionary<TKey, List<TValue>> index, TKey key, TValue value)
@@ -227,6 +425,39 @@ namespace SirRobin.Viewer.Observability
             {
                 var hash = algorithm.ComputeHash(Encoding.UTF8.GetBytes(json));
                 return Convert.ToBase64String(hash);
+            }
+        }
+
+        private sealed class PayloadRetentionPool
+        {
+            private readonly Dictionary<string, JObject> payloads =
+                new Dictionary<string, JObject>(StringComparer.Ordinal);
+            private readonly Queue<string> order = new Queue<string>();
+
+            internal PayloadRetentionPool(int capacity, string parameterName)
+            {
+                if (capacity <= 0)
+                    throw new ArgumentOutOfRangeException(parameterName);
+                Capacity = capacity;
+            }
+
+            internal int Capacity { get; }
+            internal bool Evicted { get; private set; }
+
+            internal void Retain(RecordEnvelope record)
+            {
+                payloads.Add(record.RecordId, (JObject)record.Payload.DeepClone());
+                order.Enqueue(record.RecordId);
+                while (order.Count > Capacity)
+                {
+                    payloads.Remove(order.Dequeue());
+                    Evicted = true;
+                }
+            }
+
+            internal bool TryGet(string recordId, out JObject payload)
+            {
+                return payloads.TryGetValue(recordId, out payload);
             }
         }
 

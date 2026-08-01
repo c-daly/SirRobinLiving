@@ -137,6 +137,67 @@ namespace SirRobin.Viewer.Tests
             Assert.AreEqual(1, secondRead.Records[0].Payload["count"].ToObject<int>());
         }
 
+        [Test]
+        public void RangeAndSubjectQueriesExposeOnlySuppliedMatchingRecords()
+        {
+            var index = new RecordIndex("run");
+            var first = Record("birth:1", 1, "event.birth", new JObject(),
+                subjects: new[] { TestProtocolFactory.Subject("creature", "7") });
+            first.TimeS = 1d;
+            var second = Record("birth:2", 2, "event.birth", new JObject(),
+                subjects: new[] { TestProtocolFactory.Subject("creature", "8") });
+            second.TimeS = 2d;
+            var third = Record("birth:3", 3, "event.birth", new JObject(),
+                subjects: new[] { TestProtocolFactory.Subject("creature", "7") });
+            third.TimeS = 3d;
+            index.Add(first);
+            index.Add(second);
+            index.Add(third);
+            var model = new PopulationViewModel(Descriptor(), index);
+
+            var ranged = model.RecordCategoriesInRange(1.5d, 2.5d, true);
+            CollectionAssert.AreEqual(
+                new[] { "birth:2" },
+                ranged.Single(category => category.Key == "event.birth").Records.Select(record => record.RecordId));
+            CollectionAssert.AreEqual(
+                new[] { "birth:1", "birth:3" },
+                model.RecordsForSubject("creature", "7").Select(record => record.RecordId));
+
+            var rangedPage = model.RecordCategoriesInRange(
+                0d, 4d, true, maxRecordsPerCategory: 2).Single(category => category.Key == "event.birth");
+            Assert.AreEqual(3, rangedPage.TotalRecordCount);
+            CollectionAssert.AreEqual(
+                new[] { "birth:2", "birth:3" },
+                rangedPage.Records.Select(record => record.RecordId));
+            var subjectPage = model.RecordsForSubject("creature", "7", 1, out var subjectTotal);
+            Assert.AreEqual(2, subjectTotal);
+            CollectionAssert.AreEqual(new[] { "birth:3" }, subjectPage.Select(record => record.RecordId));
+
+            var firstLanes = model.MetricLanes;
+            Assert.AreSame(firstLanes, model.MetricLanes);
+            index.Add(Record(
+                "metric:4", 4, "metric.sample", JObject.Parse("{\"values\":{\"population.count\":4}}")));
+            Assert.AreNotSame(firstLanes, model.MetricLanes);
+        }
+
+        [Test]
+        public void JsonProjectionBoundsRowsDepthArrayExpansionAndTextLength()
+        {
+            var payload = new JObject
+            {
+                ["items"] = new JArray(Enumerable.Range(0, 1000)),
+                [new string('p', 1000)] = new string('v', 1000)
+            };
+
+            var rows = ObservabilityOverlay.BuildJsonRows(
+                payload, "payload", maxRows: 10, maxDepth: 4, maxArrayItems: 4, maxCharactersPerRow: 128);
+
+            Assert.LessOrEqual(rows.Count, 10);
+            Assert.IsTrue(rows.Any(row => row.Contains("omitted")));
+            Assert.IsTrue(rows.Any(row => row.Contains("truncated")));
+            Assert.IsTrue(rows.All(row => row.Length <= 128));
+        }
+
         private static SessionDescriptor Descriptor()
         {
             return new SessionDescriptor
