@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -67,13 +68,13 @@ namespace SirRobin.Viewer
         SessionStreamClient _client;
         ObservabilitySession _observabilitySession;
         PopulationViewModel _populationModel;
+        readonly RecordedRenderPlayback _recordedPlayback = new RecordedRenderPlayback();
         readonly ObservabilityOverlay _observabilityOverlay = new ObservabilityOverlay();
         readonly ObservabilityOverlayContext _observabilityOverlayContext = new ObservabilityOverlayContext();
         readonly List<string> _observabilityDiagnostics = new List<string>();
         readonly ViewTargetRegistry _viewTargets = new ViewTargetRegistry();
         CreatureView _highlightedView;
         Frame3D _latestLiveFrame;
-        JObject _pendingRecordedRenderPayload;
         bool _loadingObservabilityRecording;
         bool _streamReady;       // a header has been received + world built -> frames accepted
         bool _streamFollow = true; // follow the newest frame (false = held/scrubbing)
@@ -127,11 +128,7 @@ namespace SirRobin.Viewer
                 {
                     _loadingObservabilityRecording = false;
                 }
-                if (_pendingRecordedRenderPayload != null)
-                {
-                    ApplyRenderSnapshot(_pendingRecordedRenderPayload);
-                    _pendingRecordedRenderPayload = null;
-                }
+                StartRecordedObservabilityPlayback();
                 return;
             }
 
@@ -162,12 +159,34 @@ namespace SirRobin.Viewer
         {
             if (_loadingObservabilityRecording)
             {
-                _pendingRecordedRenderPayload = record.Payload == null
-                    ? null
-                    : (JObject)record.Payload.DeepClone();
+                try
+                {
+                    _recordedPlayback.Add(record);
+                }
+                catch (Exception exception) when (
+                    exception is ArgumentException || exception is InvalidOperationException)
+                {
+                    AddObservabilityDiagnostic(
+                        "Recorded render snapshot could not be scheduled: " + exception.Message);
+                }
                 return;
             }
             ApplyRenderSnapshot(record.Payload);
+        }
+
+        void StartRecordedObservabilityPlayback()
+        {
+            if (_recordedPlayback.Reset(out var frame))
+                ApplyRenderSnapshot(frame.Payload);
+            else
+                AddObservabilityDiagnostic(
+                    "Observability recording supplied no timed render snapshots for playback.");
+        }
+
+        void AdvanceRecordedObservability(double deltaSeconds)
+        {
+            if (_recordedPlayback.Advance(deltaSeconds, playing, loop, out var frame))
+                ApplyRenderSnapshot(frame.Payload);
         }
 
         public void ApplyDescriptor(SessionDescriptor descriptor)
@@ -417,6 +436,8 @@ namespace SirRobin.Viewer
             {
                 if (live)
                     DrainObservability();
+                else if (observabilityRecording)
+                    AdvanceRecordedObservability(Time.deltaTime);
                 return;
             }
 
@@ -730,7 +751,7 @@ namespace SirRobin.Viewer
 
         void TogglePause()
         {
-            if (UsesObservability)
+            if (live)
             {
                 _streamFollow = !_streamFollow;
                 if (_streamFollow && _latestLiveFrame != null)

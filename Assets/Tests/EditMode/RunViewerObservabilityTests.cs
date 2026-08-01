@@ -64,9 +64,72 @@ namespace SirRobin.Viewer.Tests
             }
         }
 
+        [Test]
+        public void RecordedPlaybackMovesCreatureAtSuppliedTime()
+        {
+            var host = new GameObject("recorded-viewer");
+            try
+            {
+                var viewer = host.AddComponent<RunViewer>();
+                viewer.live = false;
+                viewer.observabilityRecording = true;
+                viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(DescriptorLine).Descriptor);
+                SetField(viewer, "_loadingObservabilityRecording", true);
+                Invoke(viewer, "OnRenderSnapshotAccepted", RenderRecord("render:first", 1, 0d, 5));
+                Invoke(viewer, "OnRenderSnapshotAccepted", RenderRecord("render:second", 2, 1d, 9));
+                SetField(viewer, "_loadingObservabilityRecording", false);
+
+                Invoke(viewer, "StartRecordedObservabilityPlayback");
+                var views = (Dictionary<int, CreatureView>)GetField(viewer, "_views");
+                var firstPosition = views[7].Root.transform.position;
+
+                Invoke(viewer, "TogglePause");
+                Invoke(viewer, "AdvanceRecordedObservability", 1d);
+                Assert.AreEqual(firstPosition, views[7].Root.transform.position);
+                Invoke(viewer, "TogglePause");
+                Assert.AreEqual(firstPosition, views[7].Root.transform.position);
+                Invoke(viewer, "AdvanceRecordedObservability", 1d);
+
+                Assert.AreNotEqual(firstPosition, views[7].Root.transform.position);
+                Assert.AreEqual(-11f, views[7].Root.transform.position.x, 0.001f);
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
+        }
+
         private static object GetField(object target, string name)
         {
             return target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(target);
+        }
+
+        private static void SetField(object target, string name, object value)
+        {
+            var field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(field, "Expected runtime field '" + name + "'.");
+            field.SetValue(target, value);
+        }
+
+        private static void Invoke(object target, string name, params object[] arguments)
+        {
+            var method = target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(method, "Expected runtime method '" + name + "'.");
+            method.Invoke(target, arguments);
+        }
+
+        private static RecordEnvelope RenderRecord(
+            string recordId,
+            long sequence,
+            double timeS,
+            int creatureX)
+        {
+            var record = TestProtocolFactory.Record(recordId, sequence);
+            record.RecordType = "snapshot.render";
+            record.TimeS = timeS;
+            record.Payload = RenderPayload();
+            record.Payload["creatures"][0]["x"] = creatureX;
+            return record;
         }
 
         private static JObject RenderPayload()
