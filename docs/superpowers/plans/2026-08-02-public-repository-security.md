@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Harden the Unity repository's ignore policy, prove the publishable history and tree contain no detected secrets, and publish `main` to a new public GitHub origin.
+**Goal:** Harden the Unity repository's ignore policy, prove the publishable history and tree contain no detected secrets, and publish the reviewed local `main` to a new public GitHub origin only after whole-branch review and local integration.
 
-**Architecture:** Keep repository policy in the root `.gitignore`, combining the current GitHub Unity template with narrow credential patterns and the existing SirRobin recording exceptions. Treat Gitleaks history and exported-HEAD scans as publication gates, then create and verify the GitHub remote only after the audited policy commit exists.
+**Architecture:** Keep repository policy in the root `.gitignore`, combining the current GitHub Unity template with narrow credential patterns and the existing SirRobin recording exceptions. Treat Gitleaks history and exported-HEAD scans as final local-readiness gates. After whole-branch review, fast-forward local `main` to the reviewed branch, repeat those scans against `main`, then create and verify the GitHub remote.
 
 **Tech Stack:** Git, GitHub CLI, Gitleaks 8.30.1, PowerShell, Unity project conventions.
 
@@ -141,17 +141,15 @@ Expected: one commit containing only `.gitignore` and this plan.
 
 ---
 
-### Task 2: Gate and publish the audited commit
+### Task 2: Run final Gitleaks and local-readiness gates
 
 **Files:**
 - Inspect: complete Git history
 - Inspect: exported contents of `HEAD`
-- External create: GitHub repository `c-daly/SirRobinLiving`
-- Local modify: Git remote configuration (`origin`) and `main` upstream
 
 **Interfaces:**
 - Consumes: the committed ignore policy from Task 1 and checksum-verified Gitleaks 8.30.1.
-- Produces: a public GitHub repository whose `origin/main` exactly matches the audited local `main` commit.
+- Produces: a reviewed-branch candidate that has passed complete-history and exported-`HEAD` scans and is locally ready for post-review publication.
 
 - [ ] **Step 1: Scan the complete committed Git history**
 
@@ -196,9 +194,13 @@ gh repo view c-daly/SirRobinLiving --json nameWithOwner 2>$null
 
 Expected: clean worktree, no existing remotes, authenticated GitHub account `c-daly`, and target repository not found.
 
-- [ ] **Step 4: Create the public origin and push only `main`**
+## Post-review publication
 
-Run:
+Do not publish from the feature worktree or before the whole-branch review is complete. After the review approves the branch, perform the following order from the local repository that will publish `main`:
+
+1. Fast-forward local `main` to the reviewed branch.
+2. Rerun the complete-history and exported-`HEAD` Gitleaks scans from Task 2 Steps 1 and 2 against local `main`. The scans must pass with zero findings before publication.
+3. Create the public repository with no starter files:
 
 ```powershell
 gh repo create c-daly/SirRobinLiving `
@@ -208,11 +210,11 @@ gh repo create c-daly/SirRobinLiving `
   --push
 ```
 
-Expected: GitHub creates the repository, adds the HTTPS `origin`, pushes `main`, and establishes upstream tracking. Do not add `--add-readme`, `--license`, or `--gitignore` because the local repository is authoritative.
+Do not add `--add-readme`, `--license`, or `--gitignore` because the local repository is authoritative.
 
-- [ ] **Step 5: Verify visibility, origin, upstream, and commit identity**
+4. The preceding command adds the HTTPS `origin` and, because this is local `main` after the fast-forward, pushes only local `main` with upstream tracking.
 
-Run:
+5. Verify public visibility, the expected origin URL, clean tracking state, and identical local, upstream, and remote hashes:
 
 ```powershell
 $repo = gh repo view c-daly/SirRobinLiving --json nameWithOwner,visibility,url,defaultBranchRef | ConvertFrom-Json
