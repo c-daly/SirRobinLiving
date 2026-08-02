@@ -199,8 +199,16 @@ Expected: clean worktree, no existing remotes, authenticated GitHub account `c-d
 Do not publish from the feature worktree or before the whole-branch review is complete. After the review approves the branch, perform the following order from the local repository that will publish `main`:
 
 1. Fast-forward local `main` to the reviewed branch.
-2. Rerun the complete-history and exported-`HEAD` Gitleaks scans from Task 2 Steps 1 and 2 against local `main`. The scans must pass with zero findings before publication.
-3. Create the public repository with no starter files:
+2. Switch to and validate the local `main` worktree before the rerun:
+
+```powershell
+git switch main
+if((git rev-parse --abbrev-ref HEAD) -ne 'main') { throw 'Publication blocked: checked-out branch must be main' }
+git rev-parse --verify main
+```
+
+3. Rerun the complete-history Gitleaks scan from Task 2 Step 1 against local `main`. For the exported-tree scan from Task 2 Step 2, create the temporary export with `git archive main` (not `git archive HEAD`) before running the retained Gitleaks command. Both scans must pass with zero findings before publication.
+4. Create the public repository with no starter files:
 
 ```powershell
 gh repo create c-daly/SirRobinLiving `
@@ -212,9 +220,9 @@ gh repo create c-daly/SirRobinLiving `
 
 Do not add `--add-readme`, `--license`, or `--gitignore` because the local repository is authoritative.
 
-4. The preceding command adds the HTTPS `origin` and, because this is local `main` after the fast-forward, pushes only local `main` with upstream tracking.
+5. The preceding command adds the HTTPS `origin` and, because this is checked-out local `main` after the fast-forward and validation, pushes only local `main` with upstream tracking.
 
-5. Verify public visibility, the expected origin URL, clean tracking state, and identical local, upstream, and remote hashes:
+6. Verify public visibility, the expected origin URL, clean tracking state, and identical local, upstream, and remote hashes:
 
 ```powershell
 $repo = gh repo view c-daly/SirRobinLiving --json nameWithOwner,visibility,url,defaultBranchRef | ConvertFrom-Json
