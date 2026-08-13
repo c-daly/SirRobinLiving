@@ -48,6 +48,8 @@ namespace SirRobin.Viewer
         [Header("Appearance")]
         [Tooltip("Body-size exaggeration so ~0.1 m creatures read in a 40 m world. Positions stay true.")]
         public float creatureScale = 35f;
+        [Tooltip("Presentation-only interpolation time between authoritative live snapshots.")]
+        public float liveSmoothingSeconds = 0.15f;
 
         Run3D _run;
         ProducerFloor _floor;
@@ -72,9 +74,14 @@ namespace SirRobin.Viewer
         readonly ObservabilityOverlay _observabilityOverlay = new ObservabilityOverlay();
         readonly ObservabilityOverlayContext _observabilityOverlayContext = new ObservabilityOverlayContext();
         readonly List<string> _observabilityDiagnostics = new List<string>();
+        readonly HashSet<string> _previousLiveEvents = new HashSet<string>();
         readonly ViewTargetRegistry _viewTargets = new ViewTargetRegistry();
         CreatureView _highlightedView;
         Frame3D _latestLiveFrame;
+        JObject _pendingLiveRenderPayload;
+        string _mutationNoticeTitle, _mutationNoticeDetail;
+        Color _mutationNoticeColor;
+        float _mutationNoticeUntil;
         bool _loadingObservabilityRecording;
         bool _streamReady;       // a header has been received + world built -> frames accepted
         bool _streamFollow = true; // follow the newest frame (false = held/scrubbing)
@@ -84,6 +91,7 @@ namespace SirRobin.Viewer
         readonly List<float> _popSeries = new List<float>();
         readonly List<float> _foodSeries = new List<float>();
         const int SeriesCap = 600;
+        const float MutationNoticeDurationS = 8f;
 
         GUIStyle _hud, _badge, _small, _sec;
         bool _hudExpanded = true;
@@ -171,7 +179,47 @@ namespace SirRobin.Viewer
                 }
                 return;
             }
+            if (live)
+            {
+                LogLiveSnapshotEvents(record);
+                // Render snapshots are replaceable observations. When the socket
+                // outruns Unity, retain only the newest payload for this Update
+                // instead of replaying stale transforms on the main thread.
+                _pendingLiveRenderPayload = record.Payload;
+                return;
+            }
             ApplyRenderSnapshot(record.Payload);
+        }
+
+        void LogLiveSnapshotEvents(RecordEnvelope record)
+        {
+            var events = record?.Payload?["events"] as JArray;
+            var time = (record.TimeS ?? 0d).ToString("0.0", CultureInfo.InvariantCulture);
+            var currentEvents = new HashSet<string>();
+            if (events != null)
+            {
+                foreach (var item in events)
+                {
+                    if (item.Type != JTokenType.String)
+                        continue;
+                    var message = item.Value<string>();
+                    if (!currentEvents.Add(message) || _previousLiveEvents.Contains(message))
+                        continue;
+                    Debug.Log("SirRobin [sim " + time + "s] " + message);
+                    if (message.IndexOf("mutant child", StringComparison.Ordinal) >= 0)
+                        RegisterMutationNotice(message);
+                }
+            }
+            _previousLiveEvents.Clear();
+            _previousLiveEvents.UnionWith(currentEvents);
+        }
+
+        void ApplyPendingLiveSnapshot()
+        {
+            var payload = _pendingLiveRenderPayload;
+            _pendingLiveRenderPayload = null;
+            if (payload != null)
+                ApplyRenderSnapshot(payload);
         }
 
         void StartRecordedObservabilityPlayback()
@@ -231,6 +279,11 @@ namespace SirRobin.Viewer
             _birthsCum = 0; _deathsCum = 0; _shownFrame = -1; _playhead = 0f;
             _popSeries.Clear(); _foodSeries.Clear();
             _latestLiveFrame = null;
+            _pendingLiveRenderPayload = null;
+            _previousLiveEvents.Clear();
+            _mutationNoticeTitle = null;
+            _mutationNoticeDetail = null;
+            _mutationNoticeUntil = 0f;
             _producerMax = 1f;
             _streamFollow = true;
             _streamReady = true;
@@ -359,7 +412,7 @@ namespace SirRobin.Viewer
             _cam.Init();
         }
 
-        // ---- creature materials: hue from lineage (data-driven), breeders brighter + emissive ----
+        // ---- creature materials: hue from observed mutation branch; breeders brighter + emissive ----
         Material MaterialForCreature(Creature3D c)
         {
             string k = (c.Lineage ?? "?") + (c.Breeder ? "*" : "");
@@ -435,7 +488,10 @@ namespace SirRobin.Viewer
             if (UsesObservability)
             {
                 if (live)
+                {
                     DrainObservability();
+                    TickCreatureMotion(Time.deltaTime);
+                }
                 else if (observabilityRecording)
                     AdvanceRecordedObservability(Time.deltaTime);
                 return;
@@ -461,6 +517,7 @@ namespace SirRobin.Viewer
         {
             if (_client == null) return;
             _client.DrainInto(_observabilitySession);
+            ApplyPendingLiveSnapshot();
             while (_client.TryDequeueDiagnostic(out var diagnostic))
                 AddObservabilityDiagnostic(diagnostic);
         }
@@ -470,6 +527,7 @@ namespace SirRobin.Viewer
             _client?.Stop();
             _client = null;
             _observabilitySession = null;
+            _pendingLiveRenderPayload = null;
         }
 
         void RecordSeries(Frame3D f)
@@ -484,6 +542,12 @@ namespace SirRobin.Viewer
             _foodSeries.Add(food);
             if (_popSeries.Count > SeriesCap) _popSeries.RemoveAt(0);
             if (_foodSeries.Count > SeriesCap) _foodSeries.RemoveAt(0);
+        }
+
+        void TickCreatureMotion(float deltaSeconds)
+        {
+            foreach (var view in _views.Values)
+                view.Tick(deltaSeconds);
         }
 
         void ResetCumulative() { _birthsCum = 0; _deathsCum = 0; _shownFrame = -1; }
@@ -521,7 +585,8 @@ namespace SirRobin.Viewer
                 foreach (var c in frame.Creatures)
                 {
                     present.Add(c.Id);
-                    if (_views.TryGetValue(c.Id, out var view)) view.Apply(c);
+                    if (_views.TryGetValue(c.Id, out var view))
+                        view.SetTarget(c, live ? liveSmoothingSeconds : 0f);
                     else
                     {
                         view = new CreatureView(c, _creatureRoot, _halfW, _halfH,
@@ -577,9 +642,7 @@ namespace SirRobin.Viewer
 
             if (UsesObservability)
             {
-                _observabilityOverlayContext.ConnectionLabel = observabilityRecording
-                    ? "recording"
-                    : (_client != null && _client.Connected ? "live" : "reconnecting");
+                _observabilityOverlayContext.ConnectionLabel = BuildConnectionLabel();
                 _observabilityOverlayContext.WaitingCommand = live && _observabilitySession?.Descriptor == null
                     ? "uv run python -m sirrobin.cli serve --fps 8"
                     : null;
@@ -589,6 +652,7 @@ namespace SirRobin.Viewer
                 _observabilityOverlayContext.Snapshots = _observabilitySession?.Snapshots;
                 _observabilityOverlayContext.Diagnostics = _observabilityDiagnostics;
                 _observabilityOverlay.Draw(_observabilityOverlayContext);
+                DrawMutationNotice();
                 if (_observabilityOverlay.State == ObservabilityOverlayState.Explore)
                     return;
                 HandleCameraEvents();
@@ -626,12 +690,16 @@ namespace SirRobin.Viewer
             if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.H)
                 _hudExpanded = !_hudExpanded;
             int breeders = 0, seg1 = 0, seg2 = 0, seg3 = 0, seg4 = 0;
+            int generationMax = 0, mutationOrigins = 0, mutationBranchMembers = 0;
             float ageSum = 0f, ageMax = 0f, massSum = 0f;
             var lineages = new HashSet<string>();
             if (cur != null && cur.Creatures != null)
                 foreach (var cr in cur.Creatures)
                 {
                     if (cr.Breeder) breeders++;
+                    if (cr.MutatedAtBirth) mutationOrigins++;
+                    if (IsMutationBranch(cr)) mutationBranchMembers++;
+                    if (cr.Generation > generationMax) generationMax = cr.Generation;
                     if (cr.Lineage != null) lineages.Add(cr.Lineage);
                     int m = cr.Modules != null ? cr.Modules.Count : 0;
                     if (m <= 1) seg1++; else if (m == 2) seg2++; else if (m == 3) seg3++; else seg4++;
@@ -646,7 +714,7 @@ namespace SirRobin.Viewer
                 ? cur.Events[cur.Events.Count - 1] : "";
 
             float px = 10f, py = 10f, pw = 360f;
-            float ph = _hudExpanded ? 272f : 46f;
+            float ph = _hudExpanded ? 316f : 46f;
             DrawRect(new Rect(px, py, pw, ph), new Color(0f, 0f, 0f, 0.66f));
             Color badgeColor = live ? new Color(0.4f, 0.95f, 0.5f) : new Color(0.98f, 0.75f, 0.25f);
             string badgeTxt = live ? (_streamFollow ? "LIVE" : "LIVE (held)") : "RECORDING";
@@ -667,6 +735,13 @@ namespace SirRobin.Viewer
                 GUI.Label(new Rect(lx, y, lw, lh), $"births {shownBirths}    deaths {shownDeaths}", _hud); y += lh;
                 GUI.Label(new Rect(lx, y, lw, lh), $"age  mean {ageMeanYr:0.00} yr   oldest {ageMaxYr:0.00} yr", _hud); y += lh + 6f;
                 GUI.Label(new Rect(lx, y, lw, lh), "GENETICS (segments per body)", _sec); y += lh;
+                var mutation = cur?.Diagnostics?.ObservedSession;
+                GUI.Label(new Rect(lx, y, lw, lh),
+                    $"gen max {generationMax}   mutation branches {mutationBranchMembers}   origins {mutationOrigins}",
+                    _hud); y += lh;
+                GUI.Label(new Rect(lx, y, lw, lh),
+                    $"mutation events {mutation?.MutationEvents ?? 0} (P {mutation?.ParameterMutationEvents ?? 0} / T {mutation?.TopologyMutationEvents ?? 0})",
+                    _hud); y += lh;
                 GUI.Label(new Rect(lx, y, lw, lh), $"1:{seg1}  2:{seg2}  3:{seg3}  4+:{seg4}   mass {(pop > 0 ? massSum / pop * 1000f : 0f):0.0} g", _hud); y += lh + 6f;
                 GUI.Label(new Rect(lx, y, lw, lh), "FOOD & ENERGY", _sec); y += lh;
                 GUI.Label(new Rect(lx, y, lw, lh), $"phyto {food:0.0e0}   zoo {zoo:0.0e0}   N {diss:0.0e0}", _hud); y += lh;
@@ -724,6 +799,66 @@ namespace SirRobin.Viewer
                 if (GUI.Button(new Rect(206, ctrlY, 78, 30), "Restart")) { _playhead = 0f; ResetCumulative(); }
             }
             if (GUI.Button(new Rect(290, ctrlY, 96, 30), autoOrbit ? "Orbit: on" : "Orbit: off")) autoOrbit = !autoOrbit;
+        }
+
+        string BuildConnectionLabel()
+        {
+            var label = observabilityRecording
+                ? "recording"
+                : (_client != null && _client.Connected ? "live" : "reconnecting");
+            var frame = _latestLiveFrame;
+            if (frame?.Creatures == null)
+                return label;
+            var generationMax = 0;
+            var mutationBranchMembers = 0;
+            foreach (var creature in frame.Creatures)
+            {
+                if (creature.Generation > generationMax) generationMax = creature.Generation;
+                if (IsMutationBranch(creature)) mutationBranchMembers++;
+            }
+            var mutation = frame.Diagnostics?.ObservedSession;
+            return label + " · pop " + frame.Creatures.Count +
+                " · gen " + generationMax +
+                " · mutations " + (mutation?.MutationEvents ?? 0) +
+                " (P " + (mutation?.ParameterMutationEvents ?? 0) +
+                " / T " + (mutation?.TopologyMutationEvents ?? 0) + ")" +
+                " · branch " + mutationBranchMembers;
+        }
+
+        static bool IsMutationBranch(Creature3D creature)
+        {
+            return creature?.Lineage != null && creature.Lineage.StartsWith("mutation-");
+        }
+
+        void RegisterMutationNotice(string message)
+        {
+            _mutationNoticeTitle = "MUTATION";
+            _mutationNoticeDetail = message;
+            _mutationNoticeColor = new Color(0.55f, 0.16f, 0.68f, 0.92f);
+            _mutationNoticeUntil = Time.unscaledTime + MutationNoticeDurationS;
+        }
+
+        void DrawMutationNotice()
+        {
+            if (string.IsNullOrEmpty(_mutationNoticeTitle))
+                return;
+            if (Time.unscaledTime >= _mutationNoticeUntil)
+            {
+                _mutationNoticeTitle = null;
+                _mutationNoticeDetail = null;
+                return;
+            }
+            var width = Mathf.Min(760f, Mathf.Max(280f, Screen.width - 40f));
+            var panel = new Rect((Screen.width - width) * 0.5f, 66f, width, 54f);
+            DrawRect(panel, _mutationNoticeColor);
+            GUI.Label(
+                new Rect(panel.x + 10f, panel.y + 4f, panel.width - 20f, 22f),
+                _mutationNoticeTitle,
+                _badge);
+            GUI.Label(
+                new Rect(panel.x + 10f, panel.y + 27f, panel.width - 20f, 20f),
+                _mutationNoticeDetail,
+                _small);
         }
 
         void HandleCameraEvents()

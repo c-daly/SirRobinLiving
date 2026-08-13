@@ -4,6 +4,7 @@ using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using SirRobin.Viewer.Observability;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace SirRobin.Viewer.Tests
 {
@@ -32,6 +33,121 @@ namespace SirRobin.Viewer.Tests
             finally
             {
                 Object.DestroyImmediate(parent);
+            }
+        }
+
+        [Test]
+        public void MutationCueIsPresentationOnlyAndExpiresAfterTheNewbornWindow()
+        {
+            var parent = new GameObject("mutation-parent");
+            try
+            {
+                var creature = Creature(8);
+                creature.Lineage = "mutation-8";
+                creature.MutatedAtBirth = true;
+                creature.MutationKind = "topology";
+                creature.AgeS = 1f;
+                var material = new Material(Shader.Find("Standard"));
+                var view = new CreatureView(creature, parent.transform, 20f, 10f, 35f, material);
+                var scale = view.Root.transform.localScale;
+                var renderer = view.Root.GetComponentInChildren<MeshRenderer>();
+                var properties = new MaterialPropertyBlock();
+
+                renderer.GetPropertyBlock(properties);
+                Assert.IsFalse(properties.isEmpty, "A newborn mutation should receive a color cue.");
+                Assert.AreEqual(
+                    3,
+                    view.Root.GetComponentsInChildren<LineRenderer>().Length,
+                    "A mutation origin should have a persistent three-axis halo.");
+                Assert.AreEqual(scale, view.Root.transform.localScale, "Mutation visibility must not alter geometry.");
+
+                creature.AgeS = 16f;
+                view.SetTarget(creature, 0f);
+                properties.Clear();
+                renderer.GetPropertyBlock(properties);
+
+                Assert.IsTrue(properties.isEmpty, "The mutation pulse should expire after 15 simulated seconds.");
+                Assert.AreEqual(
+                    3,
+                    view.Root.GetComponentsInChildren<LineRenderer>().Length,
+                    "The branch halo must remain after the newborn pulse expires.");
+                Assert.AreEqual(scale, view.Root.transform.localScale, "Expiring the cue must not alter geometry.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(parent);
+            }
+        }
+
+        [Test]
+        public void MutationBranchDescendantKeepsPersistentHaloWithoutNewbornPulse()
+        {
+            var parent = new GameObject("mutation-descendant-parent");
+            try
+            {
+                var creature = Creature(12);
+                creature.Lineage = "mutation-8";
+                creature.Generation = 3;
+                creature.MutatedAtBirth = false;
+                creature.MutationKind = "none";
+                creature.AgeS = 90f;
+                var material = new Material(Shader.Find("Standard"));
+                var view = new CreatureView(creature, parent.transform, 20f, 10f, 35f, material);
+                var renderer = view.Root.GetComponentInChildren<MeshRenderer>();
+                var properties = new MaterialPropertyBlock();
+
+                renderer.GetPropertyBlock(properties);
+
+                Assert.IsTrue(properties.isEmpty, "A descendant must not be presented as a new mutation.");
+                Assert.AreEqual(
+                    3,
+                    view.Root.GetComponentsInChildren<LineRenderer>().Length,
+                    "Mutation ancestry should remain explicitly marked.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(parent);
+            }
+        }
+
+        [Test]
+        public void RenderSnapshotCarriesMutationDetailsAndBuildsCompactStatus()
+        {
+            var host = new GameObject("mutation-viewer");
+            try
+            {
+                var viewer = host.AddComponent<RunViewer>();
+                viewer.live = true;
+                viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(DescriptorLine).Descriptor);
+                var payload = RenderPayload();
+                var creature = (JObject)payload["creatures"][0];
+                creature["lineage"] = "mutation-7";
+                creature["generation"] = 4;
+                creature["mutated_at_birth"] = true;
+                creature["mutation_kind"] = "mixed";
+                creature["mutation_count"] = 3;
+                creature["mutation_summary"] = "parameter x2; topology x1";
+                payload["diagnostics"] = JObject.Parse(
+                    "{\"observed_session\":{\"mutated_births\":5,\"mutation_events\":6," +
+                    "\"parameter_mutation_events\":4,\"topology_mutation_events\":2}}");
+
+                viewer.ApplyRenderSnapshot(payload);
+
+                var frame = (Frame3D)GetField(viewer, "_latestLiveFrame");
+                Assert.AreEqual("mutation-7", frame.Creatures[0].Lineage);
+                Assert.AreEqual(4, frame.Creatures[0].Generation);
+                Assert.IsTrue(frame.Creatures[0].MutatedAtBirth);
+                Assert.AreEqual("mixed", frame.Creatures[0].MutationKind);
+                Assert.AreEqual(3, frame.Creatures[0].MutationCount);
+                Assert.AreEqual("parameter x2; topology x1", frame.Creatures[0].MutationSummary);
+                Assert.AreEqual(5, frame.Diagnostics.ObservedSession.MutatedBirths);
+                StringAssert.Contains(
+                    "pop 1 · gen 4 · mutations 6 (P 4 / T 2) · branch 1",
+                    (string)InvokeResult(viewer, "BuildConnectionLabel"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
             }
         }
 
@@ -99,6 +215,129 @@ namespace SirRobin.Viewer.Tests
             }
         }
 
+        [Test]
+        public void CreatureViewInterpolatesBetweenAuthoritativeSnapshots()
+        {
+            var parent = new GameObject("parent");
+            try
+            {
+                var initial = Creature(7);
+                initial.X = 5f;
+                var target = Creature(7);
+                target.X = 9f;
+                target.Modules[0].Cy = 0.1f;
+                target.Modules[0].Orient = 0.4f;
+                var material = new Material(Shader.Find("Standard"));
+                var view = new CreatureView(initial, parent.transform, 20f, 10f, 35f, material);
+
+                view.SetTarget(target, 0.2f);
+                Assert.AreEqual(-15f, view.Root.transform.localPosition.x, 0.001f);
+
+                view.Tick(0.1f);
+                Assert.AreEqual(-13f, view.Root.transform.localPosition.x, 0.001f);
+                Assert.AreEqual(0.05f, view.Root.transform.GetChild(0).localPosition.x, 0.001f);
+
+                view.Tick(0.1f);
+                Assert.AreEqual(-11f, view.Root.transform.localPosition.x, 0.001f);
+                Assert.AreEqual(0.1f, view.Root.transform.GetChild(0).localPosition.x, 0.001f);
+            }
+            finally
+            {
+                Object.DestroyImmediate(parent);
+            }
+        }
+
+        [Test]
+        public void LivePlaybackAppliesOnlyNewestPendingRenderSnapshot()
+        {
+            var host = new GameObject("live-viewer");
+            try
+            {
+                var viewer = host.AddComponent<RunViewer>();
+                viewer.live = true;
+                viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(DescriptorLine).Descriptor);
+
+                Invoke(viewer, "OnRenderSnapshotAccepted", RenderRecord("render:first", 1, 0d, 5));
+                Invoke(viewer, "OnRenderSnapshotAccepted", RenderRecord("render:second", 2, 1d, 9));
+
+                var views = (Dictionary<int, CreatureView>)GetField(viewer, "_views");
+                Assert.AreEqual(0, views.Count, "Queued live frames should not be rendered individually.");
+
+                Invoke(viewer, "ApplyPendingLiveSnapshot");
+
+                Assert.AreEqual(1, views.Count);
+                Assert.AreEqual(-11f, views[7].Root.transform.position.x, 0.001f);
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
+        }
+
+        [Test]
+        public void LiveSnapshotEventsAreWrittenToTheUnityConsoleBeforeFramesAreCoalesced()
+        {
+            var host = new GameObject("live-event-viewer");
+            try
+            {
+                var viewer = host.AddComponent<RunViewer>();
+                viewer.live = true;
+                viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(DescriptorLine).Descriptor);
+                var first = RenderRecord("render:first", 1, 0.5d, 5);
+                first.Payload["events"] = new JArray("creature 1 reproduced: child 9");
+                var second = RenderRecord("render:second", 2, 1d, 9);
+                second.Payload["events"] = new JArray("creature 2 died: starvation");
+                var repeated = RenderRecord("render:third", 3, 1.5d, 11);
+                repeated.Payload["events"] = new JArray("creature 2 died: starvation");
+
+                LogAssert.Expect(
+                    LogType.Log,
+                    "SirRobin [sim 0.5s] creature 1 reproduced: child 9");
+                LogAssert.Expect(
+                    LogType.Log,
+                    "SirRobin [sim 1.0s] creature 2 died: starvation");
+                Invoke(viewer, "OnRenderSnapshotAccepted", first);
+                Invoke(viewer, "OnRenderSnapshotAccepted", second);
+                Invoke(viewer, "OnRenderSnapshotAccepted", repeated);
+                LogAssert.NoUnexpectedReceived();
+
+                var views = (Dictionary<int, CreatureView>)GetField(viewer, "_views");
+                Assert.AreEqual(0, views.Count, "Logging must not force stale frames to render.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
+        }
+
+        [Test]
+        public void LiveMutationEventCreatesBriefOnScreenNotice()
+        {
+            var host = new GameObject("live-mutation-notice-viewer");
+            try
+            {
+                var viewer = host.AddComponent<RunViewer>();
+                viewer.live = true;
+                viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(DescriptorLine).Descriptor);
+                var record = RenderRecord("render:mutation", 1, 4.5d, 5);
+                const string message =
+                    "creature 2 reproduced: mutant child 9; mutations=1; " +
+                    "segment_vestigial[3] 0.315818->0.284236";
+                record.Payload["events"] = new JArray(message);
+
+                LogAssert.Expect(LogType.Log, "SirRobin [sim 4.5s] " + message);
+                Invoke(viewer, "OnRenderSnapshotAccepted", record);
+
+                Assert.AreEqual("MUTATION", GetField(viewer, "_mutationNoticeTitle"));
+                Assert.AreEqual(message, GetField(viewer, "_mutationNoticeDetail"));
+                Assert.Greater((float)GetField(viewer, "_mutationNoticeUntil"), Time.unscaledTime);
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
+        }
+
         private static object GetField(object target, string name)
         {
             return target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(target);
@@ -116,6 +355,13 @@ namespace SirRobin.Viewer.Tests
             var method = target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
             Assert.IsNotNull(method, "Expected runtime method '" + name + "'.");
             method.Invoke(target, arguments);
+        }
+
+        private static object InvokeResult(object target, string name, params object[] arguments)
+        {
+            var method = target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(method, "Expected runtime method '" + name + "'.");
+            return method.Invoke(target, arguments);
         }
 
         private static RecordEnvelope RenderRecord(

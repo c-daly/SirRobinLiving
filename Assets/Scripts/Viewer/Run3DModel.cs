@@ -35,7 +35,21 @@ namespace SirRobin.Viewer
         [JsonProperty("births")] public int Births;
         [JsonProperty("deaths")] public int Deaths;
         [JsonProperty("events")] public List<string> Events;
+        [JsonProperty("diagnostics")] public RuntimeDiagnostics Diagnostics;
         [JsonProperty("energy")] public EnergyInfo Energy;
+    }
+
+    public class RuntimeDiagnostics
+    {
+        [JsonProperty("observed_session")] public RuntimeObservationCounters ObservedSession;
+    }
+
+    public class RuntimeObservationCounters
+    {
+        [JsonProperty("mutated_births")] public int MutatedBirths;
+        [JsonProperty("mutation_events")] public int MutationEvents;
+        [JsonProperty("parameter_mutation_events")] public int ParameterMutationEvents;
+        [JsonProperty("topology_mutation_events")] public int TopologyMutationEvents;
     }
 
     public class EnergyInfo
@@ -50,6 +64,11 @@ namespace SirRobin.Viewer
     {
         [JsonProperty("id")] public int Id;
         [JsonProperty("lineage")] public string Lineage;
+        [JsonProperty("generation")] public int Generation;
+        [JsonProperty("mutated_at_birth")] public bool MutatedAtBirth;
+        [JsonProperty("mutation_kind")] public string MutationKind;
+        [JsonProperty("mutation_count")] public int MutationCount;
+        [JsonProperty("mutation_summary")] public string MutationSummary;
         [JsonProperty("mass")] public float Mass;
         [JsonProperty("x")] public float X;
         [JsonProperty("y")] public float Y;
