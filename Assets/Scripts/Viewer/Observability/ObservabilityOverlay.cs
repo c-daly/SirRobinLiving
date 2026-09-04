@@ -80,11 +80,14 @@ namespace SirRobin.Viewer.Observability
             var waiting = context.Descriptor == null && !string.IsNullOrEmpty(context.WaitingCommand)
                 ? context.WaitingCommand + " · " + instruction
                 : instruction;
-            var width = Mathf.Min(620f, Mathf.Max(300f, Screen.width - Margin * 2f));
+            var hasFrameStatus = !string.IsNullOrEmpty(context.FrameStatus);
+            var width = Mathf.Min(720f, Mathf.Max(300f, Screen.width - Margin * 2f));
             var x = Mathf.Max(Margin, Screen.width - Margin - width);
-            GUI.Box(new Rect(x, Margin, width, 46f), GUIContent.none);
+            GUI.Box(new Rect(x, Margin, width, hasFrameStatus ? 64f : 46f), GUIContent.none);
             GUI.Label(new Rect(x + 8f, Margin + 5f, width - 16f, 18f), connection + " · " + run);
             GUI.Label(new Rect(x + 8f, Margin + 24f, width - 16f, 17f), waiting);
+            if (hasFrameStatus)
+                GUI.Label(new Rect(x + 8f, Margin + 42f, width - 16f, 17f), context.FrameStatus);
         }
 
         private void DrawExplore(ObservabilityOverlayContext context)
@@ -116,6 +119,8 @@ namespace SirRobin.Viewer.Observability
             }
 
             GUILayout.Label(BuildRunIdentity(context));
+            if (!string.IsNullOrEmpty(context.FrameStatus))
+                GUILayout.Label(context.FrameStatus);
             DrawBreadcrumbs(context);
 
             scroll = GUILayout.BeginScrollView(scroll);
@@ -653,6 +658,7 @@ namespace SirRobin.Viewer.Observability
     public sealed class ObservabilityOverlayContext
     {
         public string ConnectionLabel { get; set; }
+        public string FrameStatus { get; set; }
         public string WaitingCommand { get; set; }
         public SessionDescriptor Descriptor { get; set; }
         public RecordIndex Index { get; set; }

@@ -65,7 +65,7 @@ namespace SirRobin.Viewer.Tests
         }
 
         [Test]
-        public void DecodeSessionRequiresExactProtocolAndDefinitions()
+        public void DecodeSessionAcceptsCurrentAndLegacyProtocolDefinitions()
         {
             const string session = "{\"kind\":\"session\",\"protocol\":\"sirrobin-observability/1\"," +
                 "\"session_id\":\"run\",\"simulation\":\"sirrobin-living\"," +
@@ -78,8 +78,11 @@ namespace SirRobin.Viewer.Tests
                 "\"relationship_types\":[],\"configuration\":{}}";
 
             var decoded = ProtocolDecoder.DecodeLine(session);
+            var current = ProtocolDecoder.DecodeLine(
+                session.Replace("sirrobin-observability/1", ProtocolDecoder.Protocol));
             Assert.AreEqual(MessageKind.Session, decoded.Kind);
             Assert.AreEqual("population.count", decoded.Descriptor.Metrics[0].Key);
+            Assert.AreEqual(ProtocolDecoder.Protocol, current.Descriptor.Protocol);
             Assert.Throws<ProtocolException>(() => ProtocolDecoder.DecodeLine(badPriority));
         }
 
