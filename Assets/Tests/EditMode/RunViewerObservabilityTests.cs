@@ -152,6 +152,71 @@ namespace SirRobin.Viewer.Tests
         }
 
         [Test]
+        public void CanonicalV2RenderSnapshotPreservesMaterialAndEnergyValues()
+        {
+            var host = new GameObject("material-energy-viewer");
+            try
+            {
+                var viewer = host.AddComponent<RunViewer>();
+                viewer.live = true;
+                viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(
+                    DescriptorLine.Replace("sirrobin-observability/1", "sirrobin-observability/2")).Descriptor);
+                var payload = JObject.Parse(
+                    "{\"step\":2,\"time_s\":0.5,\"creatures\":[{\"id\":7,\"lineage\":\"lineage\",\"mass\":0.1," +
+                    "\"x\":5,\"y\":6,\"z\":2,\"on_seabed\":false,\"age_s\":1,\"yaw\":0,\"yaw_rate\":0," +
+                    "\"sideslip\":0,\"actuating\":false,\"turning\":false,\"breeder\":false,\"birth_ready\":false," +
+                    "\"reproductive\":0,\"construction_material_q\":17,\"chemical_energy_j\":23.5,\"modules\":[]}]," +
+                    "\"food_material_grid\":[[11,12]],\"detrital_material_grid\":[[3,4]],\"births\":0,\"deaths\":0," +
+                    "\"events\":[],\"energy\":{\"organism_chemical_j\":101.5,\"kinetic_j\":2.5," +
+                    "\"environmental_output_j\":7.25,\"food_input_j\":13.75}}");
+
+                viewer.ApplyRenderSnapshot(payload);
+
+                var frame = (Frame3D)GetField(viewer, "_latestLiveFrame");
+                Assert.AreEqual(11f, frame.FoodMaterialGrid[0][0]);
+                Assert.AreEqual(4f, frame.DetritalMaterialGrid[0][1]);
+                Assert.AreEqual(101.5d, frame.Energy.OrganismChemicalJ);
+                Assert.AreEqual(7.25d, frame.Energy.EnvironmentalOutputJ);
+                Assert.AreEqual(13.75d, frame.Energy.FoodInputJ);
+                Assert.AreEqual(17L, frame.Creatures[0].ConstructionMaterialQ);
+                Assert.AreEqual(23.5d, frame.Creatures[0].ChemicalEnergyJ);
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
+        }
+
+        [Test]
+        public void EnergyStatusUsesCanonicalValuesAndLegacyV1Fallbacks()
+        {
+            var method = typeof(RunViewer).GetMethod(
+                "BuildEnergyStatus",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.IsNotNull(method, "The HUD energy formatter must be directly testable.");
+
+            var canonical = new EnergyInfo
+            {
+                OrganismChemicalJ = 12d,
+                FoodInputJ = 3d,
+                EnvironmentalOutputJ = 4d,
+                LegacyStoredChemicalJ = 120d,
+                LegacyLightInputJ = 30d,
+                LegacyDissipationJ = 40d
+            };
+            var legacy = new EnergyInfo
+            {
+                LegacyStoredChemicalJ = 12d,
+                LegacyLightInputJ = 3d,
+                LegacyDissipationJ = 4d
+            };
+
+            const string expected = "chemical 1.2e1   food in 3.0e0   output 4.0e0";
+            Assert.AreEqual(expected, method.Invoke(null, new object[] { canonical }));
+            Assert.AreEqual(expected, method.Invoke(null, new object[] { legacy }));
+        }
+
+        [Test]
         public void DescriptorAndRenderSnapshotBuildWorldWithoutBufferingLiveFramesAndCanFocusCreature()
         {
             var host = new GameObject("viewer");
@@ -165,6 +230,10 @@ namespace SirRobin.Viewer.Tests
                 var run = (Run3D)GetField(viewer, "_run");
                 Assert.AreEqual(40f, run.WidthM);
                 Assert.AreEqual(0, run.Frames.Count);
+                var frame = (Frame3D)GetField(viewer, "_latestLiveFrame");
+                Assert.AreEqual(1f, frame.FoodMaterialGrid[0][0]);
+                Assert.AreEqual(2f, frame.DetritalMaterialGrid[0][0]);
+                Assert.AreEqual(1d, frame.Energy.LegacyStoredChemicalJ);
                 var views = (Dictionary<int, CreatureView>)GetField(viewer, "_views");
                 Assert.AreEqual(1, views.Count);
                 var creaturePosition = views[7].Root.transform.position;

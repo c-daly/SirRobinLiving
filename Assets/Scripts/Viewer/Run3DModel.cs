@@ -9,7 +9,7 @@ namespace SirRobin.Viewer
     //
     // /2 adds the vertical axis: creatures carry a depth "z" in [0, depth_m] (0 = surface,
     // depth_m = seabed) plus an "on_seabed" flag; the header carries "depth_m" (column extent)
-    // and "grid_layers". "producer_grid" stays a 2D rows x cols top-down (depth-summed) floor.
+    // and "grid_layers". Food material stays a 2D rows x cols top-down (depth-summed) floor.
     public class Run3D
     {
         [JsonProperty("format")] public string Format;
@@ -29,9 +29,19 @@ namespace SirRobin.Viewer
         [JsonProperty("step")] public int Step;
         [JsonProperty("time_s")] public float TimeS;
         [JsonProperty("creatures")] public List<Creature3D> Creatures;
-        [JsonProperty("producer_grid")] public List<List<float>> ProducerGrid; // rows x cols (top-down)
+        [JsonProperty("food_material_grid")] public List<List<float>> FoodMaterialGrid; // rows x cols (top-down)
+        [JsonProperty("producer_grid")]
+        private List<List<float>> LegacyProducerGrid
+        {
+            set { if (FoodMaterialGrid == null) FoodMaterialGrid = value; }
+        }
         [JsonProperty("zooplankton_grid")] public List<List<float>> ZooplanktonGrid;
-        [JsonProperty("dissolved_grid")] public List<List<float>> DissolvedGrid;
+        [JsonProperty("detrital_material_grid")] public List<List<float>> DetritalMaterialGrid;
+        [JsonProperty("dissolved_grid")]
+        private List<List<float>> LegacyDissolvedGrid
+        {
+            set { if (DetritalMaterialGrid == null) DetritalMaterialGrid = value; }
+        }
         [JsonProperty("births")] public int Births;
         [JsonProperty("deaths")] public int Deaths;
         [JsonProperty("events")] public List<string> Events;
@@ -54,10 +64,13 @@ namespace SirRobin.Viewer
 
     public class EnergyInfo
     {
-        [JsonProperty("stored_chemical_j")] public double StoredChemicalJ;
+        [JsonProperty("organism_chemical_j")] public double? OrganismChemicalJ;
         [JsonProperty("kinetic_j")] public double KineticJ;
-        [JsonProperty("dissipation_j")] public double DissipationJ;
-        [JsonProperty("light_input_j")] public double LightInputJ;
+        [JsonProperty("environmental_output_j")] public double? EnvironmentalOutputJ;
+        [JsonProperty("food_input_j")] public double? FoodInputJ;
+        [JsonProperty("stored_chemical_j")] public double? LegacyStoredChemicalJ;
+        [JsonProperty("dissipation_j")] public double? LegacyDissipationJ;
+        [JsonProperty("light_input_j")] public double? LegacyLightInputJ;
     }
 
     public class Creature3D
@@ -83,7 +96,9 @@ namespace SirRobin.Viewer
         [JsonProperty("breeder")] public bool Breeder;
         [JsonProperty("birth_ready")] public bool BirthReady;
         [JsonProperty("reproductive")] public float Reproductive;
-        [JsonProperty("reserve")] public float Reserve;
+        [JsonProperty("construction_material_q")] public long ConstructionMaterialQ;
+        [JsonProperty("chemical_energy_j")] public double ChemicalEnergyJ;
+        [JsonProperty("reserve")] public float LegacyReserve;
         [JsonProperty("modules")] public List<Module3D> Modules;
     }
 

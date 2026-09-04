@@ -9,7 +9,8 @@ namespace SirRobin.Viewer.Observability
 {
     public static class ProtocolDecoder
     {
-        public const string Protocol = "sirrobin-observability/1";
+        public const string Protocol = "sirrobin-observability/2";
+        public const string LegacyProtocol = "sirrobin-observability/1";
 
         private static readonly string[] SessionFields =
         {
@@ -78,8 +79,9 @@ namespace SirRobin.Viewer.Observability
         private static SessionDescriptor DecodeDescriptor(JObject source)
         {
             var protocol = RequireString(source, "protocol", "session");
-            if (protocol != Protocol)
-                throw new ProtocolException("protocol must be '" + Protocol + "'.");
+            if (protocol != Protocol && protocol != LegacyProtocol)
+                throw new ProtocolException(
+                    "protocol must be '" + Protocol + "' or '" + LegacyProtocol + "'.");
             var configuration = RequireObject(source, "configuration", "session");
             RequireFiniteNumbers(configuration, "session.configuration");
 

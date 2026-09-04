@@ -3,8 +3,8 @@ using UnityEngine;
 
 namespace SirRobin.Viewer
 {
-    // Seabed plane whose per-cell colour tracks the top-down producer density.
-    // Bilinear sampling turns the coarse grid into a smooth nutrient gradient.
+    // Seabed plane whose per-cell colour tracks top-down food-material density.
+    // Bilinear sampling turns the finite local field into a smooth display.
     // The plane sits at the bottom of the water column (Y = -depthM), so it reads as the
     // seabed floor the depth-sorted creatures settle onto.
     public class ProducerFloor
@@ -20,7 +20,7 @@ namespace SirRobin.Viewer
             _invMax = globalMax > 1e-9f ? 1f / globalMax : 0f;
 
             var go = GameObject.CreatePrimitive(PrimitiveType.Plane);
-            go.name = "ProducerFloor";
+            go.name = "FoodMaterialFloor";
             go.transform.SetParent(parent, false);
             go.transform.localScale = new Vector3(widthM / 10f, 1f, heightM / 10f); // Plane is 10x10 XZ
             go.transform.localPosition = new Vector3(0f, -depthM, 0f);              // seabed at the column floor
@@ -51,7 +51,7 @@ namespace SirRobin.Viewer
                 {
                     float v = (row != null && c < row.Count) ? row[c] : 0f;
                     float t = Mathf.Clamp01(v * _invMax);
-                    // deep seabed -> green bloom
+                    // More local food material -> brighter green.
                     _tex.SetPixel(c, r, new Color(0.03f + 0.06f * t, 0.09f + 0.72f * t, 0.14f + 0.18f * t, 1f));
                 }
             }

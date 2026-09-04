@@ -85,7 +85,7 @@ namespace SirRobin.Viewer
         bool _loadingObservabilityRecording;
         bool _streamReady;       // a header has been received + world built -> frames accepted
         bool _streamFollow = true; // follow the newest frame (false = held/scrubbing)
-        float _producerMax = 1f;   // running max of producer-grid cells -> live floor normalizer
+        float _foodMaterialMax = 1f; // running max of food-material cells -> live floor normalizer
 
         // ---- HUD time-series (one sample per received frame) ----
         readonly List<float> _popSeries = new List<float>();
@@ -284,7 +284,7 @@ namespace SirRobin.Viewer
             _mutationNoticeTitle = null;
             _mutationNoticeDetail = null;
             _mutationNoticeUntil = 0f;
-            _producerMax = 1f;
+            _foodMaterialMax = 1f;
             _streamFollow = true;
             _streamReady = true;
         }
@@ -303,7 +303,7 @@ namespace SirRobin.Viewer
                 AddObservabilityDiagnostic("Render snapshot schema mismatch: " + exception.Message);
                 return;
             }
-            if (frame?.Creatures == null || frame.ProducerGrid == null)
+            if (frame?.Creatures == null || frame.FoodMaterialGrid == null)
             {
                 AddObservabilityDiagnostic("Render snapshot omitted required scene data.");
                 return;
@@ -320,10 +320,10 @@ namespace SirRobin.Viewer
             _creatureRoot = new GameObject("Creatures").transform;
             _creatureRoot.SetParent(_worldRoot, false);
 
-            float producerMax = (_run.Frames != null && _run.Frames.Count > 0)
-                ? GlobalProducerMax(_run) : 1f;   // live starts empty; ProducerFloor renormalises on Update
+            float foodMaterialMax = (_run.Frames != null && _run.Frames.Count > 0)
+                ? GlobalFoodMaterialMax(_run) : 1f; // live starts empty; floor renormalises on Update
             _floor = new ProducerFloor(_worldRoot, _run.WidthM, _run.HeightM, _run.DepthM,
-                                       _run.GridCols, _run.GridRows, producerMax);
+                                       _run.GridCols, _run.GridRows, foodMaterialMax);
             BuildWaterColumn();
         }
 
@@ -450,20 +450,20 @@ namespace SirRobin.Viewer
             return Color.HSVToRGB(hue, 0.55f, breeder ? 1.0f : 0.72f);
         }
 
-        static float GlobalProducerMax(Run3D run)
+        static float GlobalFoodMaterialMax(Run3D run)
         {
             float mx = 0f;
             foreach (var f in run.Frames)
             {
-                if (f.ProducerGrid == null) continue;
-                foreach (var row in f.ProducerGrid)
+                if (f.FoodMaterialGrid == null) continue;
+                foreach (var row in f.FoodMaterialGrid)
                     foreach (var v in row)
                         if (v > mx) mx = v;
             }
             return mx;
         }
 
-        // Live producer grids are pre-normalized against the running max here (cell values run ~1e7-1e8),
+        // Live food-material grids are normalized against the running maximum here,
         // so the unchanged ProducerFloor (built with globalMax = 1) renders a correct [0,1] gradient.
         static List<List<float>> NormalizeGrid(List<List<float>> grid, float max)
         {
@@ -534,10 +534,10 @@ namespace SirRobin.Viewer
         {
             int pop = f.Creatures != null ? f.Creatures.Count : 0;
             float food = 0f;
-            if (f.ProducerGrid != null)
-                foreach (var row in f.ProducerGrid)
+            if (f.FoodMaterialGrid != null)
+                foreach (var row in f.FoodMaterialGrid)
                     if (row != null)
-                        foreach (var v in row) { food += v; if (v > _producerMax) _producerMax = v; }
+                        foreach (var v in row) { food += v; if (v > _foodMaterialMax) _foodMaterialMax = v; }
             _popSeries.Add(pop);
             _foodSeries.Add(food);
             if (_popSeries.Count > SeriesCap) _popSeries.RemoveAt(0);
@@ -571,13 +571,13 @@ namespace SirRobin.Viewer
             if (frame == null)
                 return;
 
-            if (UsesObservability && frame.ProducerGrid != null)
-                foreach (var row in frame.ProducerGrid)
+            if (UsesObservability && frame.FoodMaterialGrid != null)
+                foreach (var row in frame.FoodMaterialGrid)
                     if (row != null)
                         foreach (var value in row)
-                            if (value > _producerMax) _producerMax = value;
+                            if (value > _foodMaterialMax) _foodMaterialMax = value;
             if (_floor != null)
-                _floor.Update(UsesObservability ? NormalizeGrid(frame.ProducerGrid, _producerMax) : frame.ProducerGrid);
+                _floor.Update(UsesObservability ? NormalizeGrid(frame.FoodMaterialGrid, _foodMaterialMax) : frame.FoodMaterialGrid);
 
             var present = new HashSet<int>();
             if (frame.Creatures != null)
@@ -680,8 +680,8 @@ namespace SirRobin.Viewer
 
             int pop = (cur != null && cur.Creatures != null) ? cur.Creatures.Count : 0;
             float food = 0f;
-            if (cur != null && cur.ProducerGrid != null)
-                foreach (var row in cur.ProducerGrid)
+            if (cur != null && cur.FoodMaterialGrid != null)
+                foreach (var row in cur.FoodMaterialGrid)
                     if (row != null)
                         foreach (var v in row) food += v;
             float tS = cur != null ? cur.TimeS : 0f;
@@ -706,8 +706,7 @@ namespace SirRobin.Viewer
                     ageSum += cr.AgeS; massSum += cr.Mass;
                     if (cr.AgeS > ageMax) ageMax = cr.AgeS;
                 }
-            float zoo = SumGrid(cur != null ? cur.ZooplanktonGrid : null);
-            float diss = SumGrid(cur != null ? cur.DissolvedGrid : null);
+            float detrital = SumGrid(cur != null ? cur.DetritalMaterialGrid : null);
             float ageMeanYr = pop > 0 ? (ageSum / pop) / 31557600f : 0f;
             float ageMaxYr = ageMax / 31557600f;
             string lastEvent = (cur != null && cur.Events != null && cur.Events.Count > 0)
@@ -744,9 +743,9 @@ namespace SirRobin.Viewer
                     _hud); y += lh;
                 GUI.Label(new Rect(lx, y, lw, lh), $"1:{seg1}  2:{seg2}  3:{seg3}  4+:{seg4}   mass {(pop > 0 ? massSum / pop * 1000f : 0f):0.0} g", _hud); y += lh + 6f;
                 GUI.Label(new Rect(lx, y, lw, lh), "FOOD & ENERGY", _sec); y += lh;
-                GUI.Label(new Rect(lx, y, lw, lh), $"phyto {food:0.0e0}   zoo {zoo:0.0e0}   N {diss:0.0e0}", _hud); y += lh;
+                GUI.Label(new Rect(lx, y, lw, lh), $"food material {food:0.0e0}   detrital {detrital:0.0e0}", _hud); y += lh;
                 if (cur != null && cur.Energy != null)
-                    GUI.Label(new Rect(lx, y, lw, lh), $"light in {cur.Energy.LightInputJ:0.0e0}   dissip {cur.Energy.DissipationJ:0.0e0}", _hud);
+                    GUI.Label(new Rect(lx, y, lw, lh), BuildEnergyStatus(cur.Energy), _hud);
             }
             if (!string.IsNullOrEmpty(lastEvent))
             {
@@ -799,6 +798,17 @@ namespace SirRobin.Viewer
                 if (GUI.Button(new Rect(206, ctrlY, 78, 30), "Restart")) { _playhead = 0f; ResetCumulative(); }
             }
             if (GUI.Button(new Rect(290, ctrlY, 96, 30), autoOrbit ? "Orbit: on" : "Orbit: off")) autoOrbit = !autoOrbit;
+        }
+
+        static string BuildEnergyStatus(EnergyInfo energy)
+        {
+            var chemical = energy.OrganismChemicalJ ?? energy.LegacyStoredChemicalJ ?? 0d;
+            var input = energy.FoodInputJ ?? energy.LegacyLightInputJ ?? 0d;
+            var output = energy.EnvironmentalOutputJ ?? energy.LegacyDissipationJ ?? 0d;
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "chemical {0:0.0e0}   food in {1:0.0e0}   output {2:0.0e0}",
+                chemical, input, output);
         }
 
         string BuildConnectionLabel()
