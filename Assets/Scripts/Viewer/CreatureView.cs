@@ -122,7 +122,7 @@ namespace SirRobin.Viewer
 
         void UpdateMutationMarker(Creature3D c)
         {
-            var isMutationBranch = c.Lineage != null && c.Lineage.StartsWith("mutation-");
+            var isMutationBranch = c.MutatedAtBirth || c.MutationCount > 0;
             if (!isMutationBranch)
             {
                 if (_mutationMarker != null)
@@ -194,6 +194,8 @@ namespace SirRobin.Viewer
                 return radius;
             foreach (var module in modules)
             {
+                if (module == null)
+                    continue;
                 var center = new Vector3(module.Cy, module.Cz, module.Cx).magnitude;
                 var extent = Mathf.Max(module.A, Mathf.Max(module.B, module.C));
                 radius = Mathf.Max(radius, center + extent * 1.35f);

@@ -75,6 +75,7 @@ namespace SirRobin.Viewer
         readonly ObservabilityOverlayContext _observabilityOverlayContext = new ObservabilityOverlayContext();
         readonly List<string> _observabilityDiagnostics = new List<string>();
         readonly HashSet<string> _previousLiveEvents = new HashSet<string>();
+        readonly HashSet<int> _noticedMutationCreatureIds = new HashSet<int>();
         readonly ViewTargetRegistry _viewTargets = new ViewTargetRegistry();
         CreatureView _highlightedView;
         Frame3D _latestLiveFrame;
@@ -182,6 +183,7 @@ namespace SirRobin.Viewer
             if (live)
             {
                 LogLiveSnapshotEvents(record);
+                RegisterStructuredMutationNotice(record?.Payload);
                 // Render snapshots are replaceable observations. When the socket
                 // outruns Unity, retain only the newest payload for this Update
                 // instead of replaying stale transforms on the main thread.
@@ -206,8 +208,6 @@ namespace SirRobin.Viewer
                     if (!currentEvents.Add(message) || _previousLiveEvents.Contains(message))
                         continue;
                     Debug.Log("SirRobin [sim " + time + "s] " + message);
-                    if (message.IndexOf("mutant child", StringComparison.Ordinal) >= 0)
-                        RegisterMutationNotice(message);
                 }
             }
             _previousLiveEvents.Clear();
@@ -281,6 +281,7 @@ namespace SirRobin.Viewer
             _latestLiveFrame = null;
             _pendingLiveRenderPayload = null;
             _previousLiveEvents.Clear();
+            _noticedMutationCreatureIds.Clear();
             _mutationNoticeTitle = null;
             _mutationNoticeDetail = null;
             _mutationNoticeUntil = 0f;
@@ -303,9 +304,9 @@ namespace SirRobin.Viewer
                 AddObservabilityDiagnostic("Render snapshot schema mismatch: " + exception.Message);
                 return;
             }
-            if (frame?.Creatures == null || frame.FoodMaterialGrid == null)
+            if (!ValidateFrameSceneData(frame, out var invalidReason))
             {
-                AddObservabilityDiagnostic("Render snapshot omitted required scene data.");
+                AddObservabilityDiagnostic("Render snapshot has invalid scene data: " + invalidReason);
                 return;
             }
             _latestLiveFrame = frame;
@@ -455,10 +456,16 @@ namespace SirRobin.Viewer
             float mx = 0f;
             foreach (var f in run.Frames)
             {
+                if (f == null)
+                    continue;
                 if (f.FoodMaterialGrid == null) continue;
                 foreach (var row in f.FoodMaterialGrid)
+                {
+                    if (row == null)
+                        continue;
                     foreach (var v in row)
                         if (v > mx) mx = v;
+                }
             }
             return mx;
         }
@@ -556,6 +563,8 @@ namespace SirRobin.Viewer
         {
             if (_run == null || _run.Frames == null || idx < 0 || idx >= _run.Frames.Count) return;
             var frame = _run.Frames[idx];
+            if (!ValidateFrameSceneData(frame, out _))
+                return;
             if (idx > _shownFrame)
             {
                 _birthsCum += frame.Births;
@@ -642,15 +651,7 @@ namespace SirRobin.Viewer
 
             if (UsesObservability)
             {
-                _observabilityOverlayContext.ConnectionLabel = BuildConnectionLabel();
-                _observabilityOverlayContext.WaitingCommand = live && _observabilitySession?.Descriptor == null
-                    ? "uv run python -m sirrobin.cli serve --fps 8"
-                    : null;
-                _observabilityOverlayContext.Descriptor = _observabilitySession?.Descriptor;
-                _observabilityOverlayContext.Index = _observabilitySession?.Index;
-                _observabilityOverlayContext.Model = _populationModel;
-                _observabilityOverlayContext.Snapshots = _observabilitySession?.Snapshots;
-                _observabilityOverlayContext.Diagnostics = _observabilityDiagnostics;
+                PopulateObservabilityOverlayContext();
                 _observabilityOverlay.Draw(_observabilityOverlayContext);
                 DrawMutationNotice();
                 if (_observabilityOverlay.State == ObservabilityOverlayState.Explore)
@@ -802,13 +803,49 @@ namespace SirRobin.Viewer
 
         static string BuildEnergyStatus(EnergyInfo energy)
         {
-            var chemical = energy.OrganismChemicalJ ?? energy.LegacyStoredChemicalJ ?? 0d;
-            var input = energy.FoodInputJ ?? energy.LegacyLightInputJ ?? 0d;
-            var output = energy.EnvironmentalOutputJ ?? energy.LegacyDissipationJ ?? 0d;
+            var canonical = energy.OrganismChemicalJ.HasValue ||
+                energy.FoodInputJ.HasValue || energy.EnvironmentalOutputJ.HasValue;
+            if (!canonical)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "stored chemical {0:0.0e0}   light in {1:0.0e0}   dissipation {2:0.0e0}",
+                    energy.LegacyStoredChemicalJ ?? 0d,
+                    energy.LegacyLightInputJ ?? 0d,
+                    energy.LegacyDissipationJ ?? 0d);
+            }
             return string.Format(
                 CultureInfo.InvariantCulture,
                 "chemical {0:0.0e0}   food in {1:0.0e0}   output {2:0.0e0}",
-                chemical, input, output);
+                energy.OrganismChemicalJ ?? 0d,
+                energy.FoodInputJ ?? 0d,
+                energy.EnvironmentalOutputJ ?? 0d);
+        }
+
+        void PopulateObservabilityOverlayContext()
+        {
+            _observabilityOverlayContext.ConnectionLabel = BuildConnectionLabel();
+            _observabilityOverlayContext.FrameStatus = BuildFrameStatus(_latestLiveFrame);
+            _observabilityOverlayContext.WaitingCommand = live && _observabilitySession?.Descriptor == null
+                ? "uv run python -m sirrobin.cli serve --fps 8"
+                : null;
+            _observabilityOverlayContext.Descriptor = _observabilitySession?.Descriptor;
+            _observabilityOverlayContext.Index = _observabilitySession?.Index;
+            _observabilityOverlayContext.Model = _populationModel;
+            _observabilityOverlayContext.Snapshots = _observabilitySession?.Snapshots;
+            _observabilityOverlayContext.Diagnostics = _observabilityDiagnostics;
+        }
+
+        static string BuildFrameStatus(Frame3D frame)
+        {
+            if (frame == null)
+                return null;
+            var status = string.Format(
+                CultureInfo.InvariantCulture,
+                "food material {0:0.0e0}   detrital {1:0.0e0}",
+                SumGrid(frame.FoodMaterialGrid),
+                SumGrid(frame.DetritalMaterialGrid));
+            return frame.Energy == null ? status : status + "   " + BuildEnergyStatus(frame.Energy);
         }
 
         string BuildConnectionLabel()
@@ -837,7 +874,82 @@ namespace SirRobin.Viewer
 
         static bool IsMutationBranch(Creature3D creature)
         {
-            return creature?.Lineage != null && creature.Lineage.StartsWith("mutation-");
+            return creature != null && (creature.MutatedAtBirth || creature.MutationCount > 0);
+        }
+
+        static bool ValidateFrameSceneData(Frame3D frame, out string reason)
+        {
+            if (frame == null)
+            {
+                reason = "frame is null";
+                return false;
+            }
+            if (frame.Creatures == null)
+            {
+                reason = "creatures are missing";
+                return false;
+            }
+            for (var creatureIndex = 0; creatureIndex < frame.Creatures.Count; creatureIndex++)
+            {
+                var creature = frame.Creatures[creatureIndex];
+                if (creature == null)
+                {
+                    reason = "creature " + creatureIndex + " is null";
+                    return false;
+                }
+                if (creature.Modules == null)
+                    continue;
+                for (var moduleIndex = 0; moduleIndex < creature.Modules.Count; moduleIndex++)
+                {
+                    if (creature.Modules[moduleIndex] != null)
+                        continue;
+                    reason = "creature " + creatureIndex + " module " + moduleIndex + " is null";
+                    return false;
+                }
+            }
+            if (frame.FoodMaterialGrid == null)
+            {
+                reason = "food material grid is missing";
+                return false;
+            }
+            for (var rowIndex = 0; rowIndex < frame.FoodMaterialGrid.Count; rowIndex++)
+            {
+                if (frame.FoodMaterialGrid[rowIndex] != null)
+                    continue;
+                reason = "food material grid row " + rowIndex + " is null";
+                return false;
+            }
+            reason = null;
+            return true;
+        }
+
+        void RegisterStructuredMutationNotice(JObject payload)
+        {
+            var creatures = payload?["creatures"] as JArray;
+            if (creatures == null)
+                return;
+            foreach (var item in creatures)
+            {
+                var creature = item as JObject;
+                var mutatedAtBirth = creature?["mutated_at_birth"];
+                if (mutatedAtBirth == null || mutatedAtBirth.Type != JTokenType.Boolean ||
+                    !mutatedAtBirth.Value<bool>())
+                    continue;
+                var idToken = creature["id"];
+                if (idToken == null || idToken.Type != JTokenType.Integer)
+                    continue;
+                var id = idToken.Value<int>();
+                if (!_noticedMutationCreatureIds.Add(id))
+                    continue;
+                var kind = creature.Value<string>("mutation_kind");
+                var summary = creature.Value<string>("mutation_summary");
+                var detail = "creature " + id.ToString(CultureInfo.InvariantCulture);
+                if (!string.IsNullOrEmpty(kind))
+                    detail += ": " + kind;
+                if (!string.IsNullOrEmpty(summary))
+                    detail += "; " + summary;
+                RegisterMutationNotice(detail);
+            }
         }
 
         void RegisterMutationNotice(string message)

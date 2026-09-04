@@ -43,7 +43,7 @@ namespace SirRobin.Viewer.Tests
             try
             {
                 var creature = Creature(8);
-                creature.Lineage = "mutation-8";
+                creature.Lineage = "opaque-lineage-id";
                 creature.MutatedAtBirth = true;
                 creature.MutationKind = "topology";
                 creature.AgeS = 1f;
@@ -86,10 +86,11 @@ namespace SirRobin.Viewer.Tests
             try
             {
                 var creature = Creature(12);
-                creature.Lineage = "mutation-8";
+                creature.Lineage = "opaque-lineage-id";
                 creature.Generation = 3;
                 creature.MutatedAtBirth = false;
                 creature.MutationKind = "none";
+                creature.MutationCount = 2;
                 creature.AgeS = 90f;
                 var material = new Material(Shader.Find("Standard"));
                 var view = new CreatureView(creature, parent.transform, 20f, 10f, 35f, material);
@@ -121,7 +122,7 @@ namespace SirRobin.Viewer.Tests
                 viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(DescriptorLine).Descriptor);
                 var payload = RenderPayload();
                 var creature = (JObject)payload["creatures"][0];
-                creature["lineage"] = "mutation-7";
+                creature["lineage"] = "opaque-lineage-id";
                 creature["generation"] = 4;
                 creature["mutated_at_birth"] = true;
                 creature["mutation_kind"] = "mixed";
@@ -134,7 +135,7 @@ namespace SirRobin.Viewer.Tests
                 viewer.ApplyRenderSnapshot(payload);
 
                 var frame = (Frame3D)GetField(viewer, "_latestLiveFrame");
-                Assert.AreEqual("mutation-7", frame.Creatures[0].Lineage);
+                Assert.AreEqual("opaque-lineage-id", frame.Creatures[0].Lineage);
                 Assert.AreEqual(4, frame.Creatures[0].Generation);
                 Assert.IsTrue(frame.Creatures[0].MutatedAtBirth);
                 Assert.AreEqual("mixed", frame.Creatures[0].MutationKind);
@@ -188,7 +189,48 @@ namespace SirRobin.Viewer.Tests
         }
 
         [Test]
-        public void EnergyStatusUsesCanonicalValuesAndLegacyV1Fallbacks()
+        public void LiveObservabilityContextCarriesCanonicalMaterialAndEnergyStatus()
+        {
+            var host = new GameObject("material-energy-overlay-viewer");
+            try
+            {
+                var viewer = host.AddComponent<RunViewer>();
+                viewer.live = true;
+                viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(
+                    DescriptorLine.Replace("sirrobin-observability/1", "sirrobin-observability/2")).Descriptor);
+                var payload = RenderPayload();
+                payload["food_material_grid"] = JArray.Parse("[[11,12]]");
+                payload["detrital_material_grid"] = JArray.Parse("[[3,4]]");
+                payload["energy"] = JObject.Parse(
+                    "{\"organism_chemical_j\":101.5,\"kinetic_j\":2.5," +
+                    "\"environmental_output_j\":7.25,\"food_input_j\":13.75}");
+                viewer.ApplyRenderSnapshot(payload);
+                var acceptanceDiagnostics = (List<string>)GetField(viewer, "_observabilityDiagnostics");
+                Assert.IsNotNull(
+                    GetField(viewer, "_latestLiveFrame"),
+                    "The canonical frame must be accepted before overlay context is populated. " +
+                    string.Join(" | ", acceptanceDiagnostics));
+
+                Invoke(viewer, "PopulateObservabilityOverlayContext");
+
+                var context = (ObservabilityOverlayContext)GetField(viewer, "_observabilityOverlayContext");
+                var statusProperty = typeof(ObservabilityOverlayContext).GetProperty("FrameStatus");
+                Assert.IsNotNull(statusProperty, "The live overlay must expose material and energy state.");
+                var status = (string)statusProperty.GetValue(context);
+                Assert.IsNotNull(status, "An accepted live frame must populate overlay frame status.");
+                StringAssert.Contains("food material 2.3e1", status);
+                StringAssert.Contains("detrital 7.0e0", status);
+                StringAssert.Contains("chemical 1.0e2", status);
+                StringAssert.Contains("food in 1.4e1", status);
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
+        }
+
+        [Test]
+        public void EnergyStatusKeepsCanonicalAndLegacySemanticsDistinct()
         {
             var method = typeof(RunViewer).GetMethod(
                 "BuildEnergyStatus",
@@ -211,9 +253,95 @@ namespace SirRobin.Viewer.Tests
                 LegacyDissipationJ = 4d
             };
 
-            const string expected = "chemical 1.2e1   food in 3.0e0   output 4.0e0";
-            Assert.AreEqual(expected, method.Invoke(null, new object[] { canonical }));
-            Assert.AreEqual(expected, method.Invoke(null, new object[] { legacy }));
+            Assert.AreEqual(
+                "chemical 1.2e1   food in 3.0e0   output 4.0e0",
+                method.Invoke(null, new object[] { canonical }));
+            Assert.AreEqual(
+                "stored chemical 1.2e1   light in 3.0e0   dissipation 4.0e0",
+                method.Invoke(null, new object[] { legacy }));
+        }
+
+        [Test]
+        public void MalformedNestedRenderDataIsRejectedAtomically()
+        {
+            var host = new GameObject("malformed-render-viewer");
+            try
+            {
+                var viewer = host.AddComponent<RunViewer>();
+                viewer.live = true;
+                viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(DescriptorLine).Descriptor);
+                viewer.ApplyRenderSnapshot(RenderPayload());
+                var accepted = GetField(viewer, "_latestLiveFrame");
+                SetField(viewer, "_streamFollow", false);
+
+                var nullCreature = RenderPayload();
+                nullCreature["creatures"][0] = JValue.CreateNull();
+                Assert.DoesNotThrow(() => viewer.ApplyRenderSnapshot(nullCreature));
+                Assert.AreSame(accepted, GetField(viewer, "_latestLiveFrame"));
+
+                var nullModule = RenderPayload();
+                nullModule["creatures"][0]["modules"] = new JArray(JValue.CreateNull());
+                Assert.DoesNotThrow(() => viewer.ApplyRenderSnapshot(nullModule));
+                Assert.AreSame(accepted, GetField(viewer, "_latestLiveFrame"));
+
+                var nullGridRow = RenderPayload();
+                nullGridRow["producer_grid"] = new JArray(JValue.CreateNull());
+                Assert.DoesNotThrow(() => viewer.ApplyRenderSnapshot(nullGridRow));
+                Assert.AreSame(accepted, GetField(viewer, "_latestLiveFrame"));
+
+                var diagnostics = (List<string>)GetField(viewer, "_observabilityDiagnostics");
+                Assert.AreEqual(3, diagnostics.Count);
+                StringAssert.Contains("invalid scene data", diagnostics[0]);
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
+        }
+
+        [Test]
+        public void StaticPlaybackMaterialMaximumToleratesNullFramesAndRows()
+        {
+            var method = typeof(RunViewer).GetMethod(
+                "GlobalFoodMaterialMax",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            var run = new Run3D
+            {
+                Frames = new List<Frame3D>
+                {
+                    null,
+                    new Frame3D
+                    {
+                        FoodMaterialGrid = new List<List<float>>
+                        {
+                            null,
+                            new List<float> { 1f, 4f }
+                        }
+                    }
+                }
+            };
+
+            Assert.DoesNotThrow(() => method.Invoke(null, new object[] { run }));
+            Assert.AreEqual(4f, method.Invoke(null, new object[] { run }));
+
+            var host = new GameObject("malformed-static-playback-viewer");
+            try
+            {
+                var viewer = host.AddComponent<RunViewer>();
+                SetField(viewer, "_run", run);
+                var showFrame = typeof(RunViewer).GetMethod(
+                    "ShowFrame",
+                    BindingFlags.Instance | BindingFlags.NonPublic,
+                    null,
+                    new[] { typeof(int) },
+                    null);
+                Assert.DoesNotThrow(() => showFrame.Invoke(viewer, new object[] { 0 }));
+                Assert.DoesNotThrow(() => showFrame.Invoke(viewer, new object[] { 1 }));
+            }
+            finally
+            {
+                Object.DestroyImmediate(host);
+            }
         }
 
         [Test]
@@ -380,7 +508,7 @@ namespace SirRobin.Viewer.Tests
         }
 
         [Test]
-        public void LiveMutationEventCreatesBriefOnScreenNotice()
+        public void StructuredMutationFieldsCreateBriefOnScreenNotice()
         {
             var host = new GameObject("live-mutation-notice-viewer");
             try
@@ -389,16 +517,21 @@ namespace SirRobin.Viewer.Tests
                 viewer.live = true;
                 viewer.ApplyDescriptor(ProtocolDecoder.DecodeLine(DescriptorLine).Descriptor);
                 var record = RenderRecord("render:mutation", 1, 4.5d, 5);
-                const string message =
-                    "creature 2 reproduced: mutant child 9; mutations=1; " +
-                    "segment_vestigial[3] 0.315818->0.284236";
-                record.Payload["events"] = new JArray(message);
+                var creature = (JObject)record.Payload["creatures"][0];
+                creature["mutated_at_birth"] = true;
+                creature["mutation_kind"] = "topology";
+                creature["mutation_count"] = 1;
+                creature["mutation_summary"] = "segment added";
+                const string eventMessage = "creature 2 reproduced: child 7";
+                record.Payload["events"] = new JArray(eventMessage);
 
-                LogAssert.Expect(LogType.Log, "SirRobin [sim 4.5s] " + message);
+                LogAssert.Expect(LogType.Log, "SirRobin [sim 4.5s] " + eventMessage);
                 Invoke(viewer, "OnRenderSnapshotAccepted", record);
 
                 Assert.AreEqual("MUTATION", GetField(viewer, "_mutationNoticeTitle"));
-                Assert.AreEqual(message, GetField(viewer, "_mutationNoticeDetail"));
+                Assert.AreEqual(
+                    "creature 7: topology; segment added",
+                    GetField(viewer, "_mutationNoticeDetail"));
                 Assert.Greater((float)GetField(viewer, "_mutationNoticeUntil"), Time.unscaledTime);
             }
             finally

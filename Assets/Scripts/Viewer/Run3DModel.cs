@@ -26,21 +26,52 @@ namespace SirRobin.Viewer
 
     public class Frame3D
     {
+        private List<List<float>> foodMaterialGrid;
+        private List<List<float>> detritalMaterialGrid;
+        private bool hasCanonicalFoodMaterialGrid;
+        private bool hasCanonicalDetritalMaterialGrid;
+
         [JsonProperty("step")] public int Step;
         [JsonProperty("time_s")] public float TimeS;
         [JsonProperty("creatures")] public List<Creature3D> Creatures;
-        [JsonProperty("food_material_grid")] public List<List<float>> FoodMaterialGrid; // rows x cols (top-down)
+        [JsonProperty("food_material_grid", ObjectCreationHandling = ObjectCreationHandling.Replace)]
+        public List<List<float>> FoodMaterialGrid
+        {
+            get { return foodMaterialGrid; }
+            set
+            {
+                foodMaterialGrid = value;
+                hasCanonicalFoodMaterialGrid = true;
+            }
+        }
         [JsonProperty("producer_grid")]
         private List<List<float>> LegacyProducerGrid
         {
-            set { if (FoodMaterialGrid == null) FoodMaterialGrid = value; }
+            set
+            {
+                if (!hasCanonicalFoodMaterialGrid)
+                    foodMaterialGrid = value;
+            }
         }
         [JsonProperty("zooplankton_grid")] public List<List<float>> ZooplanktonGrid;
-        [JsonProperty("detrital_material_grid")] public List<List<float>> DetritalMaterialGrid;
+        [JsonProperty("detrital_material_grid", ObjectCreationHandling = ObjectCreationHandling.Replace)]
+        public List<List<float>> DetritalMaterialGrid
+        {
+            get { return detritalMaterialGrid; }
+            set
+            {
+                detritalMaterialGrid = value;
+                hasCanonicalDetritalMaterialGrid = true;
+            }
+        }
         [JsonProperty("dissolved_grid")]
         private List<List<float>> LegacyDissolvedGrid
         {
-            set { if (DetritalMaterialGrid == null) DetritalMaterialGrid = value; }
+            set
+            {
+                if (!hasCanonicalDetritalMaterialGrid)
+                    detritalMaterialGrid = value;
+            }
         }
         [JsonProperty("births")] public int Births;
         [JsonProperty("deaths")] public int Deaths;
